@@ -1,0 +1,70 @@
+# ====================================================================
+# .gitignore for Visual Studio / .NET Framework / XrmToolBox Plugins
+# ====================================================================
+
+# Build Results & Binaries
+[Bb]in/
+[Oo]bj/
+[Ll]og/
+[Ll]ogs/
+Generated\ Files/
+nupkg/
+*.nupkg
+*.snupkg
+
+# Keep checked-in vendor/SDK libraries required for compilation
+!libs/
+!libs/*.dll
+
+# Visual Studio & IDEs
+.vs/
+*.user
+*.userprefs
+*.suo
+*.userosscache
+*.sln.docstates
+.idea/
+*.DotSettings.user
+_ReSharper*/
+
+# Visual Studio Code (preserve settings/tasks if needed, ignore state)
+.vscode/*
+!.vscode/settings.json
+!.vscode/tasks.json
+!.vscode/launch.json
+!.vscode/extensions.json
+*.code-workspace
+
+# NuGet Packages directory (restore via packages.config / nuget.exe)
+packages/*
+!packages/repositories.config
+
+# Test & Profiler Outputs
+TestResults/
+[Tt]est[Rr]esult*/
+*.trx
+*.coverage
+*.coveragexml
+
+# Temporary & Cache Files
+*.tmp
+*.temp
+*.log
+*.cache
+*.tlog
+
+# Sensitive Files & Local Configs
+*.local.json
+*.local.config
+secrets.json
+*.secret.json
+
+# Operating System Files
+Thumbs.db
+ehthumbs.db
+ehthumbs_vista.db
+[Dd]esktop.ini
+$RECYCLE.BIN/
+.DS_Store
+.AppleDouble
+.LSOverride

@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://schemas.microsoft.com/packaging/2011/08/nuspec.xsd">
+  <metadata>
+    <id>DataverseAI.TextToSolution</id>
+    <version>1.0.1</version>
+    <title>Text-to-Solution AI for Dataverse</title>
+    <authors>Dataverse Community</authors>
+    <owners>Dataverse Community</owners>
+    <requireLicenseAcceptance>false</requireLicenseAcceptance>
+    <projectUrl>https://github.com/DataverseAI/TextToSolution</projectUrl>
+    <description>Generate and deploy Microsoft Dataverse solutions, tables, columns, and relationships directly from natural language prompts using AI (Google Gemini 3.5 Flash Lite and Anthropic Claude). Features an interactive schema reviewer and direct deployment engine via IOrganizationService.</description>
+    <summary>Prompt-to-solution AI architect for Microsoft Dataverse &amp; Power Apps in XrmToolBox.</summary>
+    <releaseNotes>Initial release: support for Gemini 3.5 Flash Lite, Claude 3.5 Sonnet, schema tree preview, and one-click Dataverse deployment.</releaseNotes>
+    <copyright>Copyright © 2026</copyright>
+    <tags>XrmToolBox Plugin Dataverse Dynamics365 PowerApps AI Gemini Claude SolutionArchitect SchemaBuilder</tags>
+    <dependencies>
+      <dependency id="XrmToolBoxPackage" version="1.2025.10.74" />
+    </dependencies>
+  </metadata>
+  <files>
+    <file src="bin\Release\DataverseAI.TextToSolution.dll" target="lib\net48\Plugins\DataverseAI.TextToSolution\DataverseAI.TextToSolution.dll" />
+    <file src="bin\Release\DataverseAI.TextToSolution.pdb" target="lib\net48\Plugins\DataverseAI.TextToSolution\DataverseAI.TextToSolution.pdb" />
+    <file src="bin\Release\Newtonsoft.Json.dll" target="lib\net48\Plugins\DataverseAI.TextToSolution\Newtonsoft.Json.dll" />
+  </files>
+</package>
