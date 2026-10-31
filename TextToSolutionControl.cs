@@ -24,6 +24,7 @@ namespace DataverseAI.TextToSolution
         private ToolStrip _toolStrip;
         private ToolStripButton _tsbSettings;
         private ToolStripButton _tsbDeploy;
+        private ToolStripButton _tsbCleanSolution;
         private ToolStripButton _tsbExportJson;
         private ToolStripButton _tsbImportJson;
         private ToolStripButton _tsbClearChat;
@@ -54,11 +55,13 @@ namespace DataverseAI.TextToSolution
         private TextBox _txtSolPrefix;
         private TextBox _txtSolVersion;
         private CheckBox _chkArrangeForm;
+        private CheckBox _chkConfigureViews;
         private CheckBox _chkAddToSiteMap;
         private CheckBox _chkGenerateClientScript;
         private TreeView _treeSchema;
         private RichTextBox _rtbSummary;
         private Button _btnDeployFromSchema;
+        private Button _btnCleanFromSchema;
 
         // Logs Tab
         private Label _lblLogStatus;
@@ -83,6 +86,7 @@ namespace DataverseAI.TextToSolution
             _toolStrip = new ToolStrip { GripStyle = ToolStripGripStyle.Hidden, BackColor = Color.White, ImageScalingSize = new Size(16, 16) };
             _tsbSettings = new ToolStripButton("AI Settings (Gemini / Claude)", null, TsbSettings_Click) { Font = new Font("Segoe UI", 9F, FontStyle.Bold) };
             _tsbDeploy = new ToolStripButton("Deploy to Dataverse", null, (s, e) => StartDeployment()) { Enabled = false, ForeColor = Color.FromArgb(0, 120, 212), Font = new Font("Segoe UI", 9F, FontStyle.Bold) };
+            _tsbCleanSolution = new ToolStripButton("🗑️ Clean / Delete Solution Components", null, (s, e) => StartSolutionCleanup()) { ForeColor = Color.FromArgb(180, 0, 0), Font = new Font("Segoe UI", 9F, FontStyle.Bold), ToolTipText = "Wipe an unmanaged solution and its components from Dataverse" };
             _tsbExportJson = new ToolStripButton("Export Schema", null, TsbExportJson_Click) { Enabled = false };
             _tsbImportJson = new ToolStripButton("Import Schema", null, TsbImportJson_Click);
             _tsbClearChat = new ToolStripButton("Clear Chat", null, TsbClearChat_Click);
@@ -94,6 +98,7 @@ namespace DataverseAI.TextToSolution
                 _tsbSettings,
                 new ToolStripSeparator(),
                 _tsbDeploy,
+                _tsbCleanSolution,
                 new ToolStripSeparator(),
                 _tsbExportJson,
                 _tsbImportJson,
@@ -352,10 +357,11 @@ namespace DataverseAI.TextToSolution
             var flowOptions = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.LeftToRight };
 
             _chkArrangeForm = new CheckBox { Text = "✨ Enterprise Forms (Tabs, 2/3-Col Sections & Subgrids)", Checked = true, AutoSize = true, Margin = new Padding(0, 4, 18, 0), Font = new Font("Segoe UI", 9F, FontStyle.Bold), ForeColor = Color.FromArgb(0, 90, 158) };
-            _chkAddToSiteMap = new CheckBox { Text = "🗺️ App SiteMap Navigation", Checked = true, AutoSize = true, Margin = new Padding(0, 4, 18, 0), Font = new Font("Segoe UI", 9F, FontStyle.Bold), ForeColor = Color.FromArgb(16, 124, 65) };
+            _chkConfigureViews = new CheckBox { Text = "📊 Entity Views (Grid Columns)", Checked = true, AutoSize = true, Margin = new Padding(0, 4, 18, 0), Font = new Font("Segoe UI", 9F, FontStyle.Bold), ForeColor = Color.FromArgb(0, 120, 215) };
+            _chkAddToSiteMap = new CheckBox { Text = "🗺️ App SiteMap Navigation (Dedicated Zone)", Checked = true, AutoSize = true, Margin = new Padding(0, 4, 18, 0), Font = new Font("Segoe UI", 9F, FontStyle.Bold), ForeColor = Color.FromArgb(16, 124, 65) };
             _chkGenerateClientScript = new CheckBox { Text = "📜 Client Script Logic", Checked = true, AutoSize = true, Margin = new Padding(0, 4, 18, 0), Font = new Font("Segoe UI", 9F, FontStyle.Bold), ForeColor = Color.FromArgb(112, 76, 178) };
 
-            flowOptions.Controls.AddRange(new Control[] { _chkArrangeForm, _chkAddToSiteMap, _chkGenerateClientScript });
+            flowOptions.Controls.AddRange(new Control[] { _chkArrangeForm, _chkConfigureViews, _chkAddToSiteMap, _chkGenerateClientScript });
             pnlAdvanced.Controls.Add(flowOptions);
 
             var split = new SplitContainer
@@ -398,6 +404,20 @@ namespace DataverseAI.TextToSolution
                 Enabled = false
             };
             _btnDeployFromSchema.Click += (s, e) => StartDeployment();
+
+            _btnCleanFromSchema = new Button
+            {
+                Text = "🗑️ Clean Solution Components",
+                Dock = DockStyle.Right,
+                Width = 230,
+                BackColor = Color.FromArgb(216, 59, 1),
+                ForeColor = Color.White,
+                Font = new Font("Segoe UI", 9.5F, FontStyle.Bold),
+                Cursor = Cursors.Hand
+            };
+            _btnCleanFromSchema.Click += (s, e) => StartSolutionCleanup();
+
+            pnlBottom.Controls.Add(_btnCleanFromSchema);
             pnlBottom.Controls.Add(_btnDeployFromSchema);
 
             _tabSchema.Controls.Add(split);
@@ -680,6 +700,7 @@ namespace DataverseAI.TextToSolution
             UpdateConnectionStatus();
 
             _chkArrangeForm.Checked = plan.Solution.ArrangeFormLayout;
+            if (_chkConfigureViews != null) _chkConfigureViews.Checked = plan.Solution.ConfigureViews;
             _chkAddToSiteMap.Checked = plan.Solution.AddToSiteMap;
             _chkGenerateClientScript.Checked = plan.Solution.GenerateClientScript;
 
@@ -865,6 +886,7 @@ namespace DataverseAI.TextToSolution
             _currentPlan.Solution.Version = _txtSolVersion.Text.Trim();
 
             _currentPlan.Solution.ArrangeFormLayout = _chkArrangeForm.Checked;
+            _currentPlan.Solution.ConfigureViews = (_chkConfigureViews != null && _chkConfigureViews.Checked);
             _currentPlan.Solution.AddToSiteMap = _chkAddToSiteMap.Checked;
             _currentPlan.Solution.GenerateClientScript = _chkGenerateClientScript.Checked;
 
@@ -874,8 +896,9 @@ namespace DataverseAI.TextToSolution
                 "• Create publisher, solution, tables, and typed columns\n" +
                 "• Configure 1:N entity relationships\n" +
                 (_currentPlan.Solution.ArrangeFormLayout ? "• ✨ Auto-arrange Main Forms into 3-column structured sections\n" : "") +
+                (_currentPlan.Solution.ConfigureViews ? "• 📊 Configure entity views with typed business grid columns\n" : "") +
                 (_currentPlan.Solution.GenerateClientScript ? "• 📜 Generate & link JavaScript form scripts\n" : "") +
-                (_currentPlan.Solution.AddToSiteMap ? "• 🗺️ Inject new tables into the active SiteMap navigation\n" : "") +
+                (_currentPlan.Solution.AddToSiteMap ? "• 🗺️ Create dedicated Zone, Groups, and SubAreas in SiteMap navigation\n" : "") +
                 "• Publish all customizations",
                 _currentPlan.Solution.DisplayName,
                 (this.ConnectionDetail != null ? this.ConnectionDetail.OrganizationFriendlyName : "Connected Org"));
@@ -938,6 +961,107 @@ namespace DataverseAI.TextToSolution
                     }
                 }
             });
+        }
+
+        private void StartSolutionCleanup()
+        {
+            if (this.Service == null)
+            {
+                MessageBox.Show("You are not connected to a Dataverse environment.\nPlease connect via the XrmToolBox connection manager first.", "Not Connected", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            string initialSol = "AMDIE";
+            if (_txtSolUniqueName != null && !string.IsNullOrWhiteSpace(_txtSolUniqueName.Text))
+            {
+                initialSol = _txtSolUniqueName.Text.Trim();
+            }
+            else if (_currentPlan != null && _currentPlan.Solution != null && !string.IsNullOrWhiteSpace(_currentPlan.Solution.UniqueName))
+            {
+                initialSol = _currentPlan.Solution.UniqueName;
+            }
+
+            string initialPfx = "dxc";
+            if (_txtSolPrefix != null && !string.IsNullOrWhiteSpace(_txtSolPrefix.Text))
+            {
+                initialPfx = _txtSolPrefix.Text.Trim();
+            }
+            else if (_currentPlan != null && _currentPlan.Solution != null && !string.IsNullOrWhiteSpace(_currentPlan.Solution.PublisherPrefix))
+            {
+                initialPfx = _currentPlan.Solution.PublisherPrefix;
+            }
+
+            using (var dlg = new CleanSolutionDialog(initialSol, initialPfx))
+            {
+                if (dlg.ShowDialog(this) != DialogResult.OK) return;
+
+                string targetSol = dlg.SolutionUniqueName;
+                string targetPfx = dlg.PublisherPrefix;
+
+                _tabControl.SelectedTab = _tabLogs;
+                _lblLogStatus.Text = string.Format("Cleaning solution '{0}' and all '{1}_*' components...", targetSol, targetPfx);
+                _progressBar.Value = 0;
+                _rtbLogs.Clear();
+
+                _tsbDeploy.Enabled = false;
+                _btnDeployFromSchema.Enabled = false;
+                _tsbCleanSolution.Enabled = false;
+                if (_btnCleanFromSchema != null) _btnCleanFromSchema.Enabled = false;
+
+                WorkAsync(new WorkAsyncInfo
+                {
+                    Message = string.Format("Cleaning solution '{0}' and '{1}_*' components from Dataverse...", targetSol, targetPfx),
+                    Work = (worker, args) =>
+                    {
+                        var deployer = new DataverseDeploymentService(
+                            this.Service,
+                            (msg, level) => worker.ReportProgress(0, new DeploymentLogEntry { Message = msg, Level = level }),
+                            (pct, status) => worker.ReportProgress(pct, status)
+                        );
+
+                        deployer.DeleteSolutionAndComponents(targetSol, targetPfx, _currentPlan);
+                    },
+                    ProgressChanged = (args) =>
+                    {
+                        if (args.UserState is DeploymentLogEntry)
+                        {
+                            AppendLogEntry((DeploymentLogEntry)args.UserState);
+                        }
+                        else if (args.UserState is string)
+                        {
+                            _lblLogStatus.Text = (string)args.UserState;
+                            if (args.ProgressPercentage > 0 && args.ProgressPercentage <= 100)
+                            {
+                                _progressBar.Value = args.ProgressPercentage;
+                            }
+                        }
+                    },
+                    PostWorkCallBack = (args) =>
+                    {
+                        _tsbDeploy.Enabled = (_currentPlan != null);
+                        _btnDeployFromSchema.Enabled = (_currentPlan != null);
+                        _tsbCleanSolution.Enabled = true;
+                        if (_btnCleanFromSchema != null) _btnCleanFromSchema.Enabled = true;
+
+                        if (args.Error != null)
+                        {
+                            _lblLogStatus.Text = "Cleanup failed!";
+                            AppendLogEntry(new DeploymentLogEntry { Level = LogLevel.Error, Message = "CRITICAL CLEANUP ERROR: " + args.Error.Message });
+                            MessageBox.Show("Cleanup encountered an error:\n\n" + args.Error.Message, "Cleanup Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                        }
+                        else
+                        {
+                            _lblLogStatus.Text = "Cleanup completed successfully!";
+                            _progressBar.Value = 100;
+                            MessageBox.Show(
+                                string.Format("Solution '{0}' and all '{1}_*' components (tables, lookups, form scripts, and sitemap navigation) were completely wiped from Dataverse!", targetSol, targetPfx),
+                                "Cleanup Complete",
+                                MessageBoxButtons.OK,
+                                MessageBoxIcon.Information);
+                        }
+                    }
+                });
+            }
         }
 
         private void AppendLogEntry(DeploymentLogEntry entry)

@@ -30,6 +30,7 @@ namespace DataverseAI.TextToSolution.AppCode.Models
             Version = "1.0.0.2";
             Description = "Generated with Text-to-Solution AI for Dataverse.";
             ArrangeFormLayout = true;
+            ConfigureViews = true;
             AddToSiteMap = true;
             GenerateClientScript = true;
             FormColumnsPerRow = 3;
@@ -43,6 +44,7 @@ namespace DataverseAI.TextToSolution.AppCode.Models
         public string Description { get; set; }
 
         public bool ArrangeFormLayout { get; set; }
+        public bool ConfigureViews { get; set; }
         public bool AddToSiteMap { get; set; }
         public bool GenerateClientScript { get; set; }
         public int FormColumnsPerRow { get; set; }
@@ -61,6 +63,7 @@ namespace DataverseAI.TextToSolution.AppCode.Models
             Attributes = new List<AttributePlan>();
             Relationships = new List<RelationshipPlan>();
             ClientScripts = new List<ClientScriptPlan>();
+            ViewColumns = new List<string>();
             IsSelected = true;
         }
 
@@ -73,6 +76,7 @@ namespace DataverseAI.TextToSolution.AppCode.Models
         public List<AttributePlan> Attributes { get; set; }
         public List<RelationshipPlan> Relationships { get; set; }
         public List<ClientScriptPlan> ClientScripts { get; set; }
+        public List<string> ViewColumns { get; set; }
         public bool IsSelected { get; set; }
     }
 
