@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using Newtonsoft.Json;
 using DataverseAI.TextToSolution.AppCode.Models;
@@ -594,6 +595,493 @@ namespace DataverseAI.TextToSolution.AppCode.Helpers
         public static string Serialize(SolutionPlan plan)
         {
             return JsonConvert.SerializeObject(plan, Formatting.Indented);
+        }
+
+        public static ComponentAction ParseAction(string action)
+        {
+            if (string.IsNullOrWhiteSpace(action)) return ComponentAction.Update;
+            string a = action.Trim().ToLowerInvariant();
+            if (a.Contains("delete") || a.Contains("remove") || a == "del") return ComponentAction.Delete;
+            if (a.Contains("create") || a.Contains("add") || a == "new") return ComponentAction.Create;
+            if (a.Contains("unchange") || a == "none" || a == "same") return ComponentAction.Unchanged;
+            return ComponentAction.Update;
+        }
+
+        public static SolutionPlan ApplyCopilotDelta(string rawJson, SolutionPlan currentPlan)
+        {
+            if (currentPlan == null) currentPlan = new SolutionPlan();
+            string cleaned = CleanJsonString(rawJson);
+            if (string.IsNullOrWhiteSpace(cleaned)) return currentPlan;
+
+            try
+            {
+                var jObj = Newtonsoft.Json.Linq.JObject.Parse(cleaned);
+
+                string summary = (string)jObj["summary"];
+                if (!string.IsNullOrEmpty(summary))
+                {
+                    currentPlan.Summary = summary;
+                }
+
+                var tablesArray = jObj["tables"] as Newtonsoft.Json.Linq.JArray;
+                if (tablesArray != null)
+                {
+                    foreach (Newtonsoft.Json.Linq.JObject tObj in tablesArray)
+                    {
+                        string schemaName = (string)tObj["schemaName"];
+                        if (string.IsNullOrWhiteSpace(schemaName)) continue;
+                        schemaName = schemaName.ToLowerInvariant().Trim();
+
+                        string actionStr = (string)tObj["action"] ?? "Update";
+                        var tableAction = ParseAction(actionStr);
+
+                        var existingTable = currentPlan.Tables.FirstOrDefault(t => 
+                            string.Equals(t.SchemaName, schemaName, StringComparison.OrdinalIgnoreCase));
+
+                        if (existingTable != null)
+                        {
+                            if (tableAction == ComponentAction.Delete)
+                            {
+                                existingTable.Action = ComponentAction.Delete;
+                                continue;
+                            }
+
+                            existingTable.Action = ComponentAction.Update;
+                            if (tObj["displayName"] != null) existingTable.DisplayName = (string)tObj["displayName"];
+                            if (tObj["pluralName"] != null) existingTable.PluralName = (string)tObj["pluralName"];
+                            if (tObj["description"] != null) existingTable.Description = (string)tObj["description"];
+
+                            // ViewColumns (List View / Grid Columns)
+                            var viewColsToken = tObj["viewColumns"] ?? tObj["view_columns"] ?? tObj["views"] ?? tObj["listColumns"];
+                            var viewColsArr = viewColsToken as Newtonsoft.Json.Linq.JArray;
+                            if (viewColsArr != null)
+                            {
+                                var parsedCols = new List<string>();
+                                foreach (var c in viewColsArr)
+                                {
+                                    string colStr = (string)c;
+                                    if (!string.IsNullOrWhiteSpace(colStr))
+                                    {
+                                        parsedCols.Add(colStr.Trim());
+                                    }
+                                }
+                                if (parsedCols.Count > 0)
+                                {
+                                    existingTable.ViewColumns = parsedCols;
+                                    existingTable.Action = ComponentAction.Update;
+                                }
+                            }
+
+                            // Attributes
+                            var attrsArr = tObj["attributes"] as Newtonsoft.Json.Linq.JArray;
+                            if (attrsArr != null)
+                            {
+                                foreach (Newtonsoft.Json.Linq.JObject aObj in attrsArr)
+                                {
+                                    string aSchema = (string)aObj["schemaName"];
+                                    if (string.IsNullOrWhiteSpace(aSchema)) continue;
+                                    aSchema = aSchema.ToLowerInvariant().Trim();
+
+                                    string aActionStr = (string)aObj["action"] ?? "Update";
+                                    var aAction = ParseAction(aActionStr);
+
+                                    var existingAttr = existingTable.Attributes.FirstOrDefault(a => 
+                                        string.Equals(a.SchemaName, aSchema, StringComparison.OrdinalIgnoreCase));
+
+                                    if (existingAttr != null)
+                                    {
+                                        existingAttr.Action = aAction;
+                                        if (aAction == ComponentAction.Update)
+                                        {
+                                            if (aObj["displayName"] != null) existingAttr.DisplayName = (string)aObj["displayName"];
+                                            if (aObj["dataType"] != null) existingAttr.DataType = (string)aObj["dataType"];
+                                            if (aObj["isRequired"] != null) existingAttr.IsRequired = (bool)aObj["isRequired"];
+                                            if (aObj["maxLength"] != null) existingAttr.MaxLength = (int?)aObj["maxLength"];
+                                            if (aObj["description"] != null) existingAttr.Description = (string)aObj["description"];
+
+                                            var choiceArr = aObj["choiceOptions"] as Newtonsoft.Json.Linq.JArray;
+                                            if (choiceArr != null)
+                                            {
+                                                existingAttr.ChoiceOptions = choiceArr.Select(c => (string)c).Where(s => !string.IsNullOrEmpty(s)).ToList();
+                                            }
+                                        }
+                                    }
+                                    else
+                                    {
+                                        var newAttr = new AttributePlan
+                                        {
+                                            SchemaName = aSchema,
+                                            DisplayName = (string)aObj["displayName"] ?? aSchema,
+                                            DataType = (string)aObj["dataType"] ?? "Text",
+                                            IsRequired = (bool?)aObj["isRequired"] ?? false,
+                                            MaxLength = (int?)aObj["maxLength"],
+                                            Description = (string)aObj["description"] ?? string.Empty,
+                                            Action = ComponentAction.Create,
+                                            IsSelected = true
+                                        };
+
+                                        var choiceArr = aObj["choiceOptions"] as Newtonsoft.Json.Linq.JArray;
+                                        if (choiceArr != null)
+                                        {
+                                            newAttr.ChoiceOptions = choiceArr.Select(c => (string)c).Where(s => !string.IsNullOrEmpty(s)).ToList();
+                                        }
+
+                                        existingTable.Attributes.Add(newAttr);
+                                    }
+                                }
+                            }
+
+                            // Relationships
+                            var relsArr = tObj["relationships"] as Newtonsoft.Json.Linq.JArray;
+                            if (relsArr != null)
+                            {
+                                foreach (Newtonsoft.Json.Linq.JObject rObj in relsArr)
+                                {
+                                    string pTable = (string)rObj["parentTable"];
+                                    string lAttr = (string)rObj["lookupAttributeSchemaName"];
+                                    string rActionStr = (string)rObj["action"] ?? "Create";
+                                    var rAction = ParseAction(rActionStr);
+
+                                    var existingRel = existingTable.Relationships.FirstOrDefault(r => 
+                                        (!string.IsNullOrEmpty(lAttr) && string.Equals(r.LookupAttributeSchemaName, lAttr, StringComparison.OrdinalIgnoreCase)) ||
+                                        (!string.IsNullOrEmpty(pTable) && string.Equals(r.ParentTable, pTable, StringComparison.OrdinalIgnoreCase)));
+
+                                    if (existingRel != null)
+                                    {
+                                        existingRel.Action = rAction;
+                                    }
+                                    else if (rAction != ComponentAction.Delete)
+                                    {
+                                        existingTable.Relationships.Add(new RelationshipPlan
+                                        {
+                                            ParentTable = pTable ?? string.Empty,
+                                            ChildTable = schemaName,
+                                            LookupAttributeSchemaName = lAttr ?? (schemaName + "_parentid"),
+                                            LookupAttributeDisplayName = (string)rObj["lookupAttributeDisplayName"] ?? "Parent Record",
+                                            Description = (string)rObj["description"] ?? string.Empty,
+                                            Action = ComponentAction.Create,
+                                            IsSelected = true
+                                        });
+                                    }
+                                }
+                            }
+
+                            // FormLayout (Surgically merged without discarding existing tabs or fields)
+                            if (tObj["formLayout"] != null)
+                            {
+                                try
+                                {
+                                    var layout = tObj["formLayout"].ToObject<FormLayoutPlan>();
+                                    if (layout != null && layout.Tabs != null && layout.Tabs.Count > 0)
+                                    {
+                                        existingTable.FormLayout = MergeFormLayout(existingTable.FormLayout, layout, existingTable);
+                                        existingTable.Action = ComponentAction.Update;
+                                    }
+                                }
+                                catch { }
+                            }
+
+                            // Clean deleted fields from FormLayout
+                            if (existingTable.FormLayout != null && existingTable.FormLayout.Tabs != null && existingTable.Attributes != null)
+                            {
+                                var deletedAttrs = new HashSet<string>(existingTable.Attributes
+                                    .Where(a => a.Action == ComponentAction.Delete && !string.IsNullOrWhiteSpace(a.SchemaName))
+                                    .Select(a => a.SchemaName.ToLowerInvariant().Trim()), StringComparer.OrdinalIgnoreCase);
+
+                                if (deletedAttrs.Count > 0)
+                                {
+                                    foreach (var tab in existingTable.FormLayout.Tabs)
+                                    {
+                                        if (tab.Sections != null)
+                                        {
+                                            foreach (var sec in tab.Sections)
+                                            {
+                                                if (sec.Fields != null)
+                                                {
+                                                    sec.Fields.RemoveAll(f => deletedAttrs.Contains(f.ToLowerInvariant().Trim()));
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // ClientScripts
+                            var scriptsArr = tObj["clientScripts"] as Newtonsoft.Json.Linq.JArray;
+                            if (scriptsArr != null)
+                            {
+                                foreach (Newtonsoft.Json.Linq.JObject sObj in scriptsArr)
+                                {
+                                    string sName = (string)sObj["scriptName"];
+                                    string sActionStr = (string)sObj["action"] ?? "Update";
+                                    var sAction = ParseAction(sActionStr);
+
+                                    var existingScript = existingTable.ClientScripts.FirstOrDefault(s => 
+                                        (!string.IsNullOrEmpty(sName) && string.Equals(s.ScriptName, sName, StringComparison.OrdinalIgnoreCase)) ||
+                                        string.Equals(s.TargetTable, schemaName, StringComparison.OrdinalIgnoreCase));
+
+                                    if (existingScript != null)
+                                    {
+                                        existingScript.Action = sAction;
+                                        if (sObj["javaScriptCode"] != null)
+                                        {
+                                            existingScript.JavaScriptCode = (string)sObj["javaScriptCode"];
+                                        }
+
+                                        var handlersArr = sObj["eventHandlers"] as Newtonsoft.Json.Linq.JArray;
+                                        if (handlersArr != null)
+                                        {
+                                            existingScript.EventHandlers = handlersArr.ToObject<System.Collections.Generic.List<ScriptEventHandlerPlan>>();
+                                        }
+                                    }
+                                    else if (sAction != ComponentAction.Delete)
+                                    {
+                                        var newScript = sObj.ToObject<ClientScriptPlan>();
+                                        if (newScript != null)
+                                        {
+                                            newScript.TargetTable = schemaName;
+                                            newScript.Action = ComponentAction.Create;
+                                            existingTable.ClientScripts.Add(newScript);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        else
+                        {
+                            // Brand new table added via Copilot
+                            try
+                            {
+                                var newTable = tObj.ToObject<TablePlan>();
+                                if (newTable != null)
+                                {
+                                    newTable.Action = ComponentAction.Create;
+                                    newTable.IsSelected = true;
+                                    if (newTable.Attributes != null)
+                                    {
+                                        foreach (var a in newTable.Attributes) a.Action = ComponentAction.Create;
+                                    }
+                                    if (newTable.Relationships != null)
+                                    {
+                                        foreach (var r in newTable.Relationships) r.Action = ComponentAction.Create;
+                                    }
+                                    if (newTable.ClientScripts != null)
+                                    {
+                                        foreach (var s in newTable.ClientScripts) s.Action = ComponentAction.Create;
+                                    }
+                                    var vcToken = tObj["viewColumns"] ?? tObj["view_columns"] ?? tObj["views"] ?? tObj["listColumns"];
+                                    var vcArr = vcToken as Newtonsoft.Json.Linq.JArray;
+                                    if (vcArr != null)
+                                    {
+                                        newTable.ViewColumns = vcArr
+                                            .Select(c => (string)c)
+                                            .Where(s => !string.IsNullOrWhiteSpace(s))
+                                            .Select(s => s.Trim())
+                                            .ToList();
+                                    }
+                                    currentPlan.Tables.Add(newTable);
+                                }
+                            }
+                            catch { }
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                throw new InvalidOperationException("Failed to apply Copilot delta patch: " + ex.Message, ex);
+            }
+
+            return currentPlan;
+        }
+
+        public static FormLayoutPlan MergeFormLayout(FormLayoutPlan current, FormLayoutPlan incoming, TablePlan table)
+        {
+            if (incoming == null || incoming.Tabs == null || incoming.Tabs.Count == 0)
+                return current ?? new FormLayoutPlan();
+
+            if (current == null || current.Tabs == null || current.Tabs.Count == 0)
+                return incoming;
+
+            // Deleted attribute names to exclude
+            var deletedAttrs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (table != null && table.Attributes != null)
+            {
+                foreach (var a in table.Attributes)
+                {
+                    if (a.Action == ComponentAction.Delete && !string.IsNullOrWhiteSpace(a.SchemaName))
+                        deletedAttrs.Add(a.SchemaName.ToLowerInvariant().Trim());
+                }
+            }
+
+            string primaryName = string.Empty;
+            string pkGuid = string.Empty;
+            if (table != null)
+            {
+                if (!string.IsNullOrWhiteSpace(table.PrimaryAttributeName))
+                    primaryName = table.PrimaryAttributeName.ToLowerInvariant().Trim();
+                else if (!string.IsNullOrWhiteSpace(table.SchemaName))
+                    primaryName = (table.SchemaName + "name").ToLowerInvariant().Trim();
+
+                if (!string.IsNullOrWhiteSpace(table.SchemaName))
+                    pkGuid = (table.SchemaName + "id").ToLowerInvariant().Trim();
+            }
+
+            Func<string, bool> isSystemOrPk = delegate(string fn)
+            {
+                if (string.IsNullOrWhiteSpace(fn)) return true;
+                string lower = fn.ToLowerInvariant().Trim();
+                if (!string.IsNullOrEmpty(pkGuid) && lower == pkGuid) return true;
+                return lower == "createdon" || lower == "createdby" || lower == "createdonbehalfby" ||
+                       lower == "modifiedon" || lower == "modifiedby" || lower == "modifiedonbehalfby" ||
+                       lower == "transactioncurrencyid" || lower == "exchangerate" ||
+                       lower == "statecode" || lower == "statuscode" ||
+                       lower == "ownerid" || lower == "owningbusinessunit" || lower == "owninguser" || lower == "owningteam" ||
+                       lower == "versionnumber" || lower == "importsequencenumber" || lower == "overriddencreatedon" ||
+                       lower.EndsWith("_base");
+            };
+
+            var mergedTabs = new List<FormTabPlan>();
+
+            // Map incoming tabs by name and display name for quick lookup
+            var incomingTabMap = new Dictionary<string, FormTabPlan>(StringComparer.OrdinalIgnoreCase);
+            foreach (var t in incoming.Tabs)
+            {
+                if (string.Equals(t.Action, "Delete", StringComparison.OrdinalIgnoreCase)) continue;
+                if (!string.IsNullOrWhiteSpace(t.Name)) incomingTabMap[t.Name.Trim()] = t;
+                if (!string.IsNullOrWhiteSpace(t.DisplayName)) incomingTabMap[t.DisplayName.Trim()] = t;
+            }
+
+            var processedIncomingTabs = new HashSet<FormTabPlan>();
+
+            // 1. Process incoming tabs in the EXACT order returned by the AI
+            foreach (var incTab in incoming.Tabs)
+            {
+                if (string.Equals(incTab.Action, "Delete", StringComparison.OrdinalIgnoreCase)) continue;
+                processedIncomingTabs.Add(incTab);
+
+                FormTabPlan matchedCurrentTab = null;
+                if (current.Tabs != null)
+                {
+                    matchedCurrentTab = current.Tabs.FirstOrDefault(t =>
+                        (!string.IsNullOrWhiteSpace(t.Name) && string.Equals(t.Name.Trim(), incTab.Name != null ? incTab.Name.Trim() : "", StringComparison.OrdinalIgnoreCase)) ||
+                        (!string.IsNullOrWhiteSpace(t.DisplayName) && string.Equals(t.DisplayName.Trim(), incTab.DisplayName != null ? incTab.DisplayName.Trim() : "", StringComparison.OrdinalIgnoreCase)));
+                }
+
+                var mergedTab = new FormTabPlan
+                {
+                    Name = !string.IsNullOrWhiteSpace(incTab.Name) ? incTab.Name : (matchedCurrentTab != null ? matchedCurrentTab.Name : "tab_general"),
+                    DisplayName = !string.IsNullOrWhiteSpace(incTab.DisplayName) ? incTab.DisplayName : (matchedCurrentTab != null ? matchedCurrentTab.DisplayName : "General"),
+                    Expanded = incTab.Expanded,
+                    Visible = incTab.Visible
+                };
+
+                var curSecMap = new Dictionary<string, FormSectionPlan>(StringComparer.OrdinalIgnoreCase);
+                if (matchedCurrentTab != null && matchedCurrentTab.Sections != null)
+                {
+                    foreach (var s in matchedCurrentTab.Sections)
+                    {
+                        if (!string.IsNullOrWhiteSpace(s.Name)) curSecMap[s.Name.Trim()] = s;
+                        if (!string.IsNullOrWhiteSpace(s.DisplayName)) curSecMap[s.DisplayName.Trim()] = s;
+                    }
+                }
+
+                // TRUST incoming.Sections: Only include sections present in incoming layout!
+                // If a section was omitted by the AI or has Action == Delete, it is DELETED!
+                if (incTab.Sections != null)
+                {
+                    foreach (var incSec in incTab.Sections)
+                    {
+                        // Explicit section deletion check
+                        if (string.Equals(incSec.Action, "Delete", StringComparison.OrdinalIgnoreCase))
+                            continue;
+
+                        FormSectionPlan matchedCurSec = null;
+                        if (!string.IsNullOrWhiteSpace(incSec.Name) && curSecMap.ContainsKey(incSec.Name.Trim()))
+                            matchedCurSec = curSecMap[incSec.Name.Trim()];
+                        else if (!string.IsNullOrWhiteSpace(incSec.DisplayName) && curSecMap.ContainsKey(incSec.DisplayName.Trim()))
+                            matchedCurSec = curSecMap[incSec.DisplayName.Trim()];
+
+                        var mergedSec = new FormSectionPlan
+                        {
+                            Name = !string.IsNullOrWhiteSpace(incSec.Name) ? incSec.Name : (matchedCurSec != null ? matchedCurSec.Name : ("sec_" + Guid.NewGuid().ToString("N").Substring(0, 8))),
+                            DisplayName = !string.IsNullOrWhiteSpace(incSec.DisplayName) ? incSec.DisplayName : (matchedCurSec != null ? matchedCurSec.DisplayName : "Section"),
+                            Columns = incSec.Columns > 0 ? incSec.Columns : (matchedCurSec != null && matchedCurSec.Columns > 0 ? matchedCurSec.Columns : 1),
+                            Visible = incSec.Visible,
+                            ShowLabel = incSec.ShowLabel
+                        };
+
+                        var secFields = new List<string>();
+                        if (incSec.Fields != null)
+                        {
+                            foreach (var f in incSec.Fields)
+                            {
+                                if (string.IsNullOrWhiteSpace(f)) continue;
+                                string fn = f.ToLowerInvariant().Trim();
+                                if (isSystemOrPk(fn)) continue;
+                                if (!deletedAttrs.Contains(fn) && !secFields.Contains(fn))
+                                    secFields.Add(fn);
+                            }
+                        }
+
+                        // If this section originally contained primaryName, ensure primaryName is preserved
+                        if (!string.IsNullOrEmpty(primaryName) && matchedCurSec != null && matchedCurSec.Fields != null)
+                        {
+                            bool hadPrimary = matchedCurSec.Fields.Any(f => string.Equals(f.Trim(), primaryName, StringComparison.OrdinalIgnoreCase));
+                            if (hadPrimary && !secFields.Contains(primaryName))
+                            {
+                                secFields.Insert(0, primaryName);
+                            }
+                        }
+
+                        // Subgrids: TRUST incoming subgrids!
+                        // If incSec.Subgrids is empty [] (or deleted), it remains empty and does NOT resurrect old subgrids!
+                        var subgrids = new List<SubgridPlan>();
+                        if (incSec.Subgrids != null)
+                        {
+                            foreach (var sub in incSec.Subgrids)
+                            {
+                                if (sub == null) continue;
+                                if (string.Equals(sub.Action, "Delete", StringComparison.OrdinalIgnoreCase)) continue;
+                                subgrids.Add(sub);
+                            }
+                        }
+
+                        mergedSec.Fields = secFields;
+                        mergedSec.Subgrids = subgrids;
+                        mergedTab.Sections.Add(mergedSec);
+                    }
+                }
+
+                mergedTabs.Add(mergedTab);
+            }
+
+            // 2. Preserve any other tabs from current that were completely untouched by incoming layout
+            if (current.Tabs != null)
+            {
+                foreach (var curTab in current.Tabs)
+                {
+                    if (!string.IsNullOrWhiteSpace(curTab.Name) && incomingTabMap.ContainsKey(curTab.Name.Trim()))
+                        continue;
+                    if (!string.IsNullOrWhiteSpace(curTab.DisplayName) && incomingTabMap.ContainsKey(curTab.DisplayName.Trim()))
+                        continue;
+
+                    // Clean lingering system fields from untouched tab
+                    if (curTab.Sections != null)
+                    {
+                        foreach (var sec in curTab.Sections)
+                        {
+                            if (sec.Fields != null)
+                            {
+                                sec.Fields.RemoveAll(f => deletedAttrs.Contains(f.ToLowerInvariant().Trim()) || isSystemOrPk(f));
+                            }
+                        }
+                    }
+                    mergedTabs.Add(curTab);
+                }
+            }
+
+            return new FormLayoutPlan { Tabs = mergedTabs };
         }
     }
 }

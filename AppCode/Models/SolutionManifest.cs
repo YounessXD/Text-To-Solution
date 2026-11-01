@@ -36,4 +36,30 @@ namespace DataverseAI.TextToSolution.AppCode.Models
         public bool IsStandardTable { get; set; }
         public string ScopeInstructions { get; set; }
     }
+
+    public class SolutionSummary
+    {
+        public SolutionSummary()
+        {
+            UniqueName = string.Empty;
+            FriendlyName = string.Empty;
+            PublisherPrefix = string.Empty;
+            PublisherName = string.Empty;
+            Version = "1.0.0.0";
+            Description = string.Empty;
+        }
+
+        public Guid SolutionId { get; set; }
+        public string UniqueName { get; set; }
+        public string FriendlyName { get; set; }
+        public string PublisherPrefix { get; set; }
+        public string PublisherName { get; set; }
+        public string Version { get; set; }
+        public string Description { get; set; }
+
+        public override string ToString()
+        {
+            return string.Format("{0} ({1}) v{2}", FriendlyName, UniqueName, Version);
+        }
+    }
 }

@@ -23,6 +23,9 @@ namespace DataverseAI.TextToSolution
         // UI Controls
         private ToolStrip _toolStrip;
         private ToolStripButton _tsbSettings;
+        private ToolStripComboBox _tscSolutions;
+        private ToolStripButton _tsbLoadSolution;
+        private ToolStripButton _tsbRefreshSolutions;
         private ToolStripButton _tsbDeploy;
         private ToolStripButton _tsbCleanSolution;
         private ToolStripButton _tsbExportJson;
@@ -49,7 +52,7 @@ namespace DataverseAI.TextToSolution
         private int _secondsElapsed;
         private bool _isGenerating;
 
-        // Schema Review Tab
+        // Schema Review Tab & AI Copilot
         private TextBox _txtSolDisplayName;
         private TextBox _txtSolUniqueName;
         private TextBox _txtSolPrefix;
@@ -62,6 +65,22 @@ namespace DataverseAI.TextToSolution
         private RichTextBox _rtbSummary;
         private Button _btnDeployFromSchema;
         private Button _btnCleanFromSchema;
+
+        // Copilot Controls
+        private RadioButton _rbScopeTable;
+        private RadioButton _rbScopeSolution;
+        private Label _lblFocusedTable;
+        private TextBox _txtCopilotPrompt;
+        private Button _btnApplyCopilot;
+        private Label _lblCopilotStatus;
+
+        // Previews & Tree ContextMenu
+        private TabControl _tcPreviews;
+        private RichTextBox _rtbJsPreview;
+        private RichTextBox _rtbFormPreview;
+        private ContextMenuStrip _cmsTreeAction;
+        private TablePlan _focusedTable;
+        private bool _isLiveSolutionLoaded = false;
 
         // Logs Tab
         private Label _lblLogStatus;
@@ -85,6 +104,31 @@ namespace DataverseAI.TextToSolution
             // 1. ToolStrip
             _toolStrip = new ToolStrip { GripStyle = ToolStripGripStyle.Hidden, BackColor = Color.White, ImageScalingSize = new Size(16, 16) };
             _tsbSettings = new ToolStripButton("AI Settings (Gemini / Claude)", null, TsbSettings_Click) { Font = new Font("Segoe UI", 9F, FontStyle.Bold) };
+
+            _tscSolutions = new ToolStripComboBox("SolutionsDropdown")
+            {
+                DropDownStyle = ComboBoxStyle.DropDownList,
+                Width = 220,
+                ToolTipText = "Select an unmanaged solution from connected Dataverse environment"
+            };
+            _tscSolutions.SelectedIndexChanged += (s, e) =>
+            {
+                _tsbLoadSolution.Enabled = (_tscSolutions.SelectedItem != null && this.Service != null);
+            };
+
+            _tsbLoadSolution = new ToolStripButton("📂 Load Solution", null, (s, e) => LoadSelectedSolution())
+            {
+                Font = new Font("Segoe UI", 9F, FontStyle.Bold),
+                ForeColor = Color.FromArgb(0, 90, 158),
+                Enabled = false,
+                ToolTipText = "Reverse-engineer the selected live solution into SolutionPlan"
+            };
+
+            _tsbRefreshSolutions = new ToolStripButton("🔄", null, (s, e) => LoadUnmanagedSolutionsDropdown())
+            {
+                ToolTipText = "Refresh list of unmanaged solutions from Dataverse"
+            };
+
             _tsbDeploy = new ToolStripButton("Deploy to Dataverse", null, (s, e) => StartDeployment()) { Enabled = false, ForeColor = Color.FromArgb(0, 120, 212), Font = new Font("Segoe UI", 9F, FontStyle.Bold) };
             _tsbCleanSolution = new ToolStripButton("🗑️ Clean / Delete Solution Components", null, (s, e) => StartSolutionCleanup()) { ForeColor = Color.FromArgb(180, 0, 0), Font = new Font("Segoe UI", 9F, FontStyle.Bold), ToolTipText = "Wipe an unmanaged solution and its components from Dataverse" };
             _tsbExportJson = new ToolStripButton("Export Schema", null, TsbExportJson_Click) { Enabled = false };
@@ -96,6 +140,11 @@ namespace DataverseAI.TextToSolution
             _toolStrip.Items.AddRange(new ToolStripItem[]
             {
                 _tsbSettings,
+                new ToolStripSeparator(),
+                new ToolStripLabel("Live Solution:") { Font = new Font("Segoe UI", 8.5F, FontStyle.Italic) },
+                _tscSolutions,
+                _tsbLoadSolution,
+                _tsbRefreshSolutions,
                 new ToolStripSeparator(),
                 _tsbDeploy,
                 _tsbCleanSolution,
@@ -368,8 +417,26 @@ namespace DataverseAI.TextToSolution
             {
                 Dock = DockStyle.Fill,
                 Orientation = Orientation.Vertical,
-                SplitterDistance = 450
+                SplitterDistance = 460
             };
+
+            // Left: TreeView with Action Legend
+            var pnlTreeContainer = new Panel { Dock = DockStyle.Fill };
+            var pnlLegend = new Panel
+            {
+                Dock = DockStyle.Top,
+                Height = 26,
+                BackColor = Color.FromArgb(243, 242, 241),
+                Padding = new Padding(6, 4, 6, 4)
+            };
+            var lblLegend = new Label
+            {
+                Text = "🟢 [+ Create]   🟡 [~ Update]   🔴 [- Delete]   ⚪ [Unchanged]",
+                Dock = DockStyle.Fill,
+                Font = new Font("Segoe UI", 8F, FontStyle.Bold),
+                ForeColor = Color.FromArgb(64, 64, 64)
+            };
+            pnlLegend.Controls.Add(lblLegend);
 
             _treeSchema = new TreeView
             {
@@ -379,6 +446,39 @@ namespace DataverseAI.TextToSolution
                 BorderStyle = BorderStyle.FixedSingle
             };
             _treeSchema.AfterCheck += TreeSchema_AfterCheck;
+            _treeSchema.AfterSelect += TreeSchema_AfterSelect;
+            _treeSchema.NodeMouseClick += (s, e) =>
+            {
+                if (e.Button == MouseButtons.Right)
+                {
+                    _treeSchema.SelectedNode = e.Node;
+                    UpdateFocusedTableFromNode(e.Node);
+                }
+            };
+
+            SetupTreeContextMenu();
+            _treeSchema.ContextMenuStrip = _cmsTreeAction;
+
+            pnlTreeContainer.Controls.Add(_treeSchema);
+            pnlTreeContainer.Controls.Add(pnlLegend);
+            split.Panel1.Controls.Add(pnlTreeContainer);
+
+            // Right: AI Copilot panel (top) and multi-tab previews (bottom)
+            var splitRight = new SplitContainer
+            {
+                Dock = DockStyle.Fill,
+                Orientation = Orientation.Horizontal,
+                SplitterDistance = 220,
+                Panel1MinSize = 180
+            };
+
+            var pnlCopilot = SetupCopilotPanel();
+            splitRight.Panel1.Controls.Add(pnlCopilot);
+
+            _tcPreviews = new TabControl { Dock = DockStyle.Fill, Padding = new Point(10, 5) };
+            var tpSummary = new TabPage("📋 Architecture & Diff Summary");
+            var tpJs = new TabPage("📜 JavaScript Code Preview");
+            var tpForm = new TabPage("📐 Form Layout Preview");
 
             _rtbSummary = new RichTextBox
             {
@@ -388,9 +488,36 @@ namespace DataverseAI.TextToSolution
                 Font = new Font("Segoe UI", 9.5F),
                 BorderStyle = BorderStyle.FixedSingle
             };
+            tpSummary.Controls.Add(_rtbSummary);
 
-            split.Panel1.Controls.Add(_treeSchema);
-            split.Panel2.Controls.Add(_rtbSummary);
+            _rtbJsPreview = new RichTextBox
+            {
+                Dock = DockStyle.Fill,
+                ReadOnly = true,
+                BackColor = Color.FromArgb(30, 30, 30),
+                ForeColor = Color.FromArgb(220, 220, 220),
+                Font = new Font("Consolas", 9.5F),
+                BorderStyle = BorderStyle.FixedSingle,
+                Text = "// Select a table to view its client-side JavaScript WebResource"
+            };
+            tpJs.Controls.Add(_rtbJsPreview);
+
+            _rtbFormPreview = new RichTextBox
+            {
+                Dock = DockStyle.Fill,
+                ReadOnly = true,
+                BackColor = Color.FromArgb(250, 250, 252),
+                ForeColor = Color.FromArgb(40, 40, 40),
+                Font = new Font("Consolas", 9.5F),
+                BorderStyle = BorderStyle.FixedSingle,
+                Text = "// Select a table to view its Main Form layout architecture"
+            };
+            tpForm.Controls.Add(_rtbFormPreview);
+
+            _tcPreviews.TabPages.AddRange(new TabPage[] { tpSummary, tpJs, tpForm });
+            splitRight.Panel2.Controls.Add(_tcPreviews);
+
+            split.Panel2.Controls.Add(splitRight);
 
             var pnlBottom = new Panel { Dock = DockStyle.Bottom, Height = 48, Padding = new Padding(10), BackColor = Color.White };
             _btnDeployFromSchema = new Button
@@ -425,6 +552,556 @@ namespace DataverseAI.TextToSolution
             _tabSchema.Controls.Add(pnlAdvanced);
             _tabSchema.Controls.Add(pnlTop);
         }
+
+        #region AI Copilot Panel & Visual Diff
+
+        private Control SetupCopilotPanel()
+        {
+            var gbCopilot = new GroupBox
+            {
+                Text = " 💬 AI Copilot — Modify Solution & Form Layout ",
+                Dock = DockStyle.Fill,
+                Padding = new Padding(8),
+                BackColor = Color.White,
+                Font = new Font("Segoe UI", 9F, FontStyle.Bold)
+            };
+
+            var pnlTop = new Panel { Dock = DockStyle.Top, Height = 28 };
+            _rbScopeTable = new RadioButton
+            {
+                Text = "🎯 Focused Table (+ Related)",
+                Checked = true,
+                AutoSize = true,
+                Dock = DockStyle.Left,
+                Font = new Font("Segoe UI", 8.5F, FontStyle.Bold),
+                ForeColor = Color.FromArgb(0, 90, 158)
+            };
+            _rbScopeSolution = new RadioButton
+            {
+                Text = "🌐 Entire Solution",
+                AutoSize = true,
+                Dock = DockStyle.Left,
+                Font = new Font("Segoe UI", 8.5F, FontStyle.Bold),
+                ForeColor = Color.FromArgb(90, 90, 90),
+                Padding = new Padding(12, 0, 0, 0)
+            };
+
+            _lblFocusedTable = new Label
+            {
+                Text = "Focused: [None - click a table in the tree]",
+                Dock = DockStyle.Fill,
+                TextAlign = ContentAlignment.MiddleRight,
+                Font = new Font("Segoe UI", 8.5F, FontStyle.Regular),
+                ForeColor = Color.DarkGray
+            };
+
+            pnlTop.Controls.Add(_lblFocusedTable);
+            pnlTop.Controls.Add(_rbScopeSolution);
+            pnlTop.Controls.Add(_rbScopeTable);
+
+            _txtCopilotPrompt = new TextBox
+            {
+                Multiline = true,
+                ScrollBars = ScrollBars.Vertical,
+                Dock = DockStyle.Fill,
+                Font = new Font("Segoe UI", 9.5F, FontStyle.Regular),
+                Text = "Type changes (e.g., 'Add a discount currency field, put it in Données & Paramètres section, and update JS validation...')"
+            };
+            _txtCopilotPrompt.GotFocus += (s, e) =>
+            {
+                if (_txtCopilotPrompt.Text.StartsWith("Type changes")) _txtCopilotPrompt.Text = "";
+            };
+            _txtCopilotPrompt.KeyDown += (s, e) =>
+            {
+                if (e.KeyCode == Keys.Enter && e.Control)
+                {
+                    e.Handled = true;
+                    e.SuppressKeyPress = true;
+                    BtnApplyCopilot_Click(_btnApplyCopilot, EventArgs.Empty);
+                }
+            };
+
+            var pnlBottom = new Panel { Dock = DockStyle.Bottom, Height = 64, Padding = new Padding(0, 4, 0, 0) };
+
+            var flowChips = new FlowLayoutPanel
+            {
+                Dock = DockStyle.Top,
+                Height = 28,
+                FlowDirection = FlowDirection.LeftToRight,
+                WrapContents = false
+            };
+
+            flowChips.Controls.AddRange(new Control[]
+            {
+                CreateChipButton("+ Add Field", "Add a new field called "),
+                CreateChipButton("📐 Reorganize Form", "Reorganize the form layout into "),
+                CreateChipButton("👁️ Modify List View", "In the list view of records, keep only columns: "),
+                CreateChipButton("📜 Update Script", "Update the client script to "),
+                CreateChipButton("❌ Delete Field", "Delete the field called ")
+            });
+
+            var pnlActionRow = new Panel { Dock = DockStyle.Bottom, Height = 32 };
+            _lblCopilotStatus = new Label
+            {
+                Text = "Ready. Select a table and enter instructions.",
+                Dock = DockStyle.Fill,
+                TextAlign = ContentAlignment.MiddleLeft,
+                Font = new Font("Segoe UI", 8.5F, FontStyle.Italic),
+                ForeColor = Color.Gray
+            };
+
+            _btnApplyCopilot = new Button
+            {
+                Text = "✨ Apply AI Changes to Plan",
+                Dock = DockStyle.Right,
+                Width = 230,
+                BackColor = Color.FromArgb(0, 120, 212),
+                ForeColor = Color.White,
+                Font = new Font("Segoe UI", 9F, FontStyle.Bold),
+                Cursor = Cursors.Hand
+            };
+            _btnApplyCopilot.Click += BtnApplyCopilot_Click;
+
+            pnlActionRow.Controls.Add(_lblCopilotStatus);
+            pnlActionRow.Controls.Add(_btnApplyCopilot);
+
+            pnlBottom.Controls.Add(pnlActionRow);
+            pnlBottom.Controls.Add(flowChips);
+
+            gbCopilot.Controls.Add(_txtCopilotPrompt);
+            gbCopilot.Controls.Add(pnlBottom);
+            gbCopilot.Controls.Add(pnlTop);
+
+            return gbCopilot;
+        }
+
+        private Button CreateChipButton(string title, string appendText)
+        {
+            var btn = new Button
+            {
+                Text = title,
+                Height = 24,
+                AutoSize = true,
+                Margin = new Padding(0, 0, 6, 0),
+                BackColor = Color.FromArgb(243, 242, 241),
+                Font = new Font("Segoe UI", 8F, FontStyle.Regular),
+                FlatStyle = FlatStyle.Flat,
+                Cursor = Cursors.Hand
+            };
+            btn.FlatAppearance.BorderColor = Color.FromArgb(210, 210, 210);
+            btn.Click += (s, e) =>
+            {
+                if (_txtCopilotPrompt.Text.StartsWith("Type changes")) _txtCopilotPrompt.Text = "";
+                _txtCopilotPrompt.AppendText(appendText);
+                _txtCopilotPrompt.Focus();
+                _txtCopilotPrompt.SelectionStart = _txtCopilotPrompt.Text.Length;
+            };
+            return btn;
+        }
+
+        private void SetupTreeContextMenu()
+        {
+            _cmsTreeAction = new ContextMenuStrip();
+            var tsmiUnchanged = new ToolStripMenuItem("⚪ Mark as [Unchanged]", null, (s, e) => SetSelectedNodeAction(ComponentAction.Unchanged));
+            var tsmiCreate = new ToolStripMenuItem("🟢 Mark as [+ Create]", null, (s, e) => SetSelectedNodeAction(ComponentAction.Create));
+            var tsmiUpdate = new ToolStripMenuItem("🟡 Mark as [~ Update]", null, (s, e) => SetSelectedNodeAction(ComponentAction.Update));
+            var tsmiDelete = new ToolStripMenuItem("🔴 Mark as [- Delete]", null, (s, e) => SetSelectedNodeAction(ComponentAction.Delete));
+            var tsmiSep = new ToolStripSeparator();
+            var tsmiFocus = new ToolStripMenuItem("💬 Focus in AI Copilot", null, (s, e) =>
+            {
+                if (_treeSchema.SelectedNode != null)
+                {
+                    UpdateFocusedTableFromNode(_treeSchema.SelectedNode);
+                    _rbScopeTable.Checked = true;
+                    _txtCopilotPrompt.Focus();
+                }
+            });
+
+            _cmsTreeAction.Items.AddRange(new ToolStripItem[]
+            {
+                tsmiUnchanged,
+                tsmiCreate,
+                tsmiUpdate,
+                tsmiDelete,
+                tsmiSep,
+                tsmiFocus
+            });
+        }
+
+        private void SetSelectedNodeAction(ComponentAction action)
+        {
+            var node = _treeSchema.SelectedNode;
+            if (node == null || node.Tag == null) return;
+
+            if (node.Tag is TablePlan)
+            {
+                var table = (TablePlan)node.Tag;
+                table.Action = action;
+                ApplyActionStyling(node, action, string.Format("Table: {0} [{1}]", table.DisplayName, table.SchemaName));
+            }
+            else if (node.Tag is AttributePlan)
+            {
+                var attr = (AttributePlan)node.Tag;
+                attr.Action = action;
+                string details = attr.DataType;
+                if (attr.DataType == "Choice" && attr.ChoiceOptions != null) details += string.Format(" [{0}]", string.Join(", ", attr.ChoiceOptions));
+                ApplyActionStyling(node, action, string.Format("• {0} [{1}] — {2}{3}", attr.DisplayName, attr.SchemaName, details, (attr.IsRequired ? " *" : "")));
+            }
+            else if (node.Tag is RelationshipPlan)
+            {
+                var rel = (RelationshipPlan)node.Tag;
+                rel.Action = action;
+                ApplyActionStyling(node, action, string.Format("Lookup: {0} -> Parent: {1}", rel.LookupAttributeDisplayName, rel.ParentTable));
+            }
+            else if (node.Tag is ClientScriptPlan)
+            {
+                var script = (ClientScriptPlan)node.Tag;
+                script.Action = action;
+                ApplyActionStyling(node, action, string.Format("📜 {0} ({1} handlers)", script.ScriptName, (script.EventHandlers != null ? script.EventHandlers.Count : 0)));
+            }
+
+            UpdateDiffSummary();
+        }
+
+        private void ApplyActionStyling(TreeNode node, ComponentAction action, string baseText)
+        {
+            if (node == null) return;
+
+            switch (action)
+            {
+                case ComponentAction.Create:
+                    node.Text = "[+ CREATE] " + baseText;
+                    node.ForeColor = Color.ForestGreen;
+                    node.NodeFont = new Font(_treeSchema.Font, FontStyle.Bold);
+                    break;
+                case ComponentAction.Update:
+                    node.Text = "[~ UPDATE] " + baseText;
+                    node.ForeColor = Color.DarkOrange;
+                    node.NodeFont = new Font(_treeSchema.Font, FontStyle.Bold);
+                    break;
+                case ComponentAction.Delete:
+                    node.Text = "[- DELETE] " + baseText;
+                    node.ForeColor = Color.Crimson;
+                    node.NodeFont = new Font(_treeSchema.Font, FontStyle.Strikeout | FontStyle.Bold);
+                    break;
+                default:
+                    node.Text = baseText;
+                    node.ForeColor = Color.FromArgb(60, 60, 60);
+                    node.NodeFont = new Font(_treeSchema.Font, FontStyle.Regular);
+                    break;
+            }
+        }
+
+        private void TreeSchema_AfterSelect(object sender, TreeViewEventArgs e)
+        {
+            UpdateFocusedTableFromNode(e.Node);
+        }
+
+        private void UpdateFocusedTableFromNode(TreeNode node)
+        {
+            if (node == null) return;
+
+            TablePlan table = null;
+            if (node.Tag is TablePlan)
+            {
+                table = (TablePlan)node.Tag;
+            }
+            else if (node.Parent != null && node.Parent.Tag is TablePlan)
+            {
+                table = (TablePlan)node.Parent.Tag;
+            }
+            else if (node.Parent != null && node.Parent.Parent != null && node.Parent.Parent.Tag is TablePlan)
+            {
+                table = (TablePlan)node.Parent.Parent.Tag;
+            }
+
+            if (table != null)
+            {
+                _focusedTable = table;
+                if (_lblFocusedTable != null)
+                {
+                    _lblFocusedTable.Text = string.Format("Focused: {0} [{1}]", table.DisplayName, table.SchemaName);
+                    _lblFocusedTable.ForeColor = Color.FromArgb(0, 90, 158);
+                }
+
+                if (_rtbJsPreview != null)
+                {
+                    if (table.ClientScripts != null && table.ClientScripts.Count > 0 && !string.IsNullOrWhiteSpace(table.ClientScripts[0].JavaScriptCode))
+                    {
+                        _rtbJsPreview.Text = table.ClientScripts[0].JavaScriptCode;
+                    }
+                    else
+                    {
+                        _rtbJsPreview.Text = string.Format("// No custom script defined for table '{0}'.\n// Ask AI Copilot to generate or update scripts!", table.DisplayName);
+                    }
+                }
+
+                if (_rtbFormPreview != null)
+                {
+                    _rtbFormPreview.Text = RenderFormLayoutAscii(table);
+                }
+            }
+        }
+
+        private string RenderFormLayoutAscii(TablePlan table)
+        {
+            if (table == null) return "No table selected.";
+            if (table.FormLayout == null || table.FormLayout.Tabs == null || table.FormLayout.Tabs.Count == 0)
+            {
+                return string.Format("Table: {0} ({1})\nStandard Multi-Section Architecture:\n• Tab: Général\n  - Section 1.1: Synthèse & Identification (2 Columns)\n  - Section 1.2: Données & Paramètres (3 Columns)\n  - Section 1.3: Notes & Descriptions (1 Column)\n• Tab: Sous-Grilles & Commissions (2 Columns)",
+                    table.DisplayName, table.SchemaName);
+            }
+
+            var sb = new System.Text.StringBuilder();
+            sb.AppendLine(string.Format("FORM LAYOUT ARCHITECTURE: {0} [{1}]", table.DisplayName, table.SchemaName));
+            sb.AppendLine("==================================================================");
+
+            for (int t = 0; t < table.FormLayout.Tabs.Count; t++)
+            {
+                var tab = table.FormLayout.Tabs[t];
+                sb.AppendLine(string.Format("\n📁 TAB {0}: {1} [{2}]", (t + 1), tab.DisplayName, tab.Name));
+                sb.AppendLine("------------------------------------------------------------------");
+
+                if (tab.Sections != null)
+                {
+                    for (int s = 0; s < tab.Sections.Count; s++)
+                    {
+                        var sec = tab.Sections[s];
+                        sb.AppendLine(string.Format("   📂 Section: {0} [{1}] — {2} Column(s)", sec.DisplayName, sec.Name, sec.Columns));
+
+                        if (sec.Fields != null && sec.Fields.Count > 0)
+                        {
+                            sb.AppendLine("      Fields: " + string.Join(", ", sec.Fields));
+                        }
+
+                        if (sec.Subgrids != null && sec.Subgrids.Count > 0)
+                        {
+                            foreach (var sg in sec.Subgrids)
+                            {
+                                sb.AppendLine(string.Format("      📊 Subgrid: '{0}' (Target: {1}, Rel: {2})", sg.Title, sg.TargetEntity, sg.RelationshipName));
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (table.ViewColumns != null && table.ViewColumns.Count > 0)
+            {
+                sb.AppendLine("\n👁️ ACTIVE LIST VIEW COLUMNS (savedquery):");
+                sb.AppendLine("   " + string.Join(", ", table.ViewColumns));
+            }
+
+            return sb.ToString();
+        }
+
+        private void UpdateDiffSummary()
+        {
+            if (_currentPlan == null) return;
+
+            int createCount = 0;
+            int updateCount = 0;
+            int deleteCount = 0;
+            int unchangedCount = 0;
+
+            foreach (var t in _currentPlan.Tables)
+            {
+                if (t.Action == ComponentAction.Create) createCount++;
+                else if (t.Action == ComponentAction.Update) updateCount++;
+                else if (t.Action == ComponentAction.Delete) deleteCount++;
+                else unchangedCount++;
+
+                if (t.Attributes != null)
+                {
+                    foreach (var a in t.Attributes)
+                    {
+                        if (a.Action == ComponentAction.Create) createCount++;
+                        else if (a.Action == ComponentAction.Update) updateCount++;
+                        else if (a.Action == ComponentAction.Delete) deleteCount++;
+                        else unchangedCount++;
+                    }
+                }
+
+                if (t.Relationships != null)
+                {
+                    foreach (var r in t.Relationships)
+                    {
+                        if (r.Action == ComponentAction.Create) createCount++;
+                        else if (r.Action == ComponentAction.Delete) deleteCount++;
+                        else unchangedCount++;
+                    }
+                }
+
+                if (t.ClientScripts != null)
+                {
+                    foreach (var s in t.ClientScripts)
+                    {
+                        if (s.Action == ComponentAction.Create) createCount++;
+                        else if (s.Action == ComponentAction.Update) updateCount++;
+                        else if (s.Action == ComponentAction.Delete) deleteCount++;
+                        else unchangedCount++;
+                    }
+                }
+            }
+
+            _rtbSummary.Clear();
+            _rtbSummary.SelectionFont = new Font("Segoe UI", 12F, FontStyle.Bold);
+            _rtbSummary.SelectionColor = Color.FromArgb(0, 120, 212);
+            _rtbSummary.AppendText("📋 Architecture & Delta Diff Overview\n\n");
+
+            _rtbSummary.SelectionFont = new Font("Segoe UI", 10F, FontStyle.Bold);
+            _rtbSummary.AppendText("Delta Plan Status:\n");
+            _rtbSummary.SelectionFont = new Font("Segoe UI", 9.5F, FontStyle.Regular);
+
+            _rtbSummary.SelectionColor = Color.ForestGreen;
+            _rtbSummary.AppendText(string.Format("  🟢 [+ CREATE]:  {0} component(s)\n", createCount));
+
+            _rtbSummary.SelectionColor = Color.DarkOrange;
+            _rtbSummary.AppendText(string.Format("  🟡 [~ UPDATE]:  {0} component(s)\n", updateCount));
+
+            _rtbSummary.SelectionColor = Color.Crimson;
+            _rtbSummary.AppendText(string.Format("  🔴 [- DELETE]:  {0} component(s)\n", deleteCount));
+
+            _rtbSummary.SelectionColor = Color.Gray;
+            _rtbSummary.AppendText(string.Format("  ⚪ [Unchanged]: {0} component(s)\n\n", unchangedCount));
+
+            _rtbSummary.SelectionColor = Color.Black;
+            if (createCount > 0 || updateCount > 0 || deleteCount > 0)
+            {
+                _rtbSummary.SelectionFont = new Font("Segoe UI", 10F, FontStyle.Bold);
+                _rtbSummary.AppendText("Pending Delta Modifications:\n");
+                _rtbSummary.SelectionFont = new Font("Segoe UI", 9.5F, FontStyle.Regular);
+
+                foreach (var t in _currentPlan.Tables)
+                {
+                    bool tableTouched = t.Action != ComponentAction.Unchanged ||
+                        (t.Attributes != null && t.Attributes.Any(a => a.Action != ComponentAction.Unchanged)) ||
+                        (t.Relationships != null && t.Relationships.Any(r => r.Action != ComponentAction.Unchanged)) ||
+                        (t.ClientScripts != null && t.ClientScripts.Any(s => s.Action != ComponentAction.Unchanged));
+
+                    if (!tableTouched) continue;
+
+                    _rtbSummary.AppendText(string.Format("\n• Table '{0}' [{1}] (Action: {2}):\n", t.DisplayName, t.SchemaName, t.Action));
+
+                    if (t.Attributes != null)
+                    {
+                        foreach (var a in t.Attributes.Where(a => a.Action != ComponentAction.Unchanged))
+                        {
+                            _rtbSummary.AppendText(string.Format("    - [{0}] Column: {1} ({2})\n", a.Action, a.DisplayName, a.SchemaName));
+                        }
+                    }
+
+                    if (t.Relationships != null)
+                    {
+                        foreach (var r in t.Relationships.Where(r => r.Action != ComponentAction.Unchanged))
+                        {
+                            _rtbSummary.AppendText(string.Format("    - [{0}] Relationship: {1} -> {2}\n", r.Action, r.LookupAttributeDisplayName, r.ParentTable));
+                        }
+                    }
+
+                    if (t.ClientScripts != null)
+                    {
+                        foreach (var s in t.ClientScripts.Where(s => s.Action != ComponentAction.Unchanged))
+                        {
+                            _rtbSummary.AppendText(string.Format("    - [{0}] ClientScript: {1}\n", s.Action, s.ScriptName));
+                        }
+                    }
+
+                    if (t.FormLayout != null && t.FormLayout.Tabs != null && t.FormLayout.Tabs.Count > 0)
+                    {
+                        _rtbSummary.AppendText(string.Format("    - [Layout] Custom FormLayout with {0} tab(s)\n", t.FormLayout.Tabs.Count));
+                    }
+
+                    if (t.ViewColumns != null && t.ViewColumns.Count > 0)
+                    {
+                        _rtbSummary.AppendText(string.Format("    - [View] List View columns: [{0}]\n", string.Join(", ", t.ViewColumns)));
+                    }
+                }
+            }
+            else
+            {
+                _rtbSummary.AppendText("All components match live Dataverse state (Unchanged).\nSelect a table and use the AI Copilot above to request additions, deletions, layout adjustments, or script modifications.\n");
+            }
+
+            if (!string.IsNullOrWhiteSpace(_currentPlan.Summary))
+            {
+                _rtbSummary.AppendText("\nArchitect Summary:\n" + _currentPlan.Summary + "\n");
+            }
+        }
+
+        private async void BtnApplyCopilot_Click(object sender, EventArgs e)
+        {
+            if (_currentPlan == null)
+            {
+                MessageBox.Show("Please load or generate a solution first.", "No Solution", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+
+            string prompt = (_txtCopilotPrompt != null) ? _txtCopilotPrompt.Text.Trim() : "";
+            if (string.IsNullOrWhiteSpace(prompt) || prompt.StartsWith("Type changes"))
+            {
+                MessageBox.Show("Please enter an instruction for the AI Copilot.", "Instruction Required", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            if (_settings == null || (string.IsNullOrWhiteSpace(_settings.GeminiApiKey) && string.IsNullOrWhiteSpace(_settings.ClaudeApiKey)))
+            {
+                MessageBox.Show("Please configure your AI API key in Settings first.", "API Key Required", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                TsbSettings_Click(null, null);
+                return;
+            }
+
+            TablePlan focused = (_rbScopeTable != null && _rbScopeTable.Checked) ? _focusedTable : null;
+
+            _btnApplyCopilot.Enabled = false;
+            _lblCopilotStatus.Text = "AI Copilot is planning surgical delta changes...";
+            _lblCopilotStatus.ForeColor = Color.FromArgb(0, 120, 212);
+
+            try
+            {
+                var updatedPlan = await _aiService.ModifySolutionPlanWithAiAsync(
+                    _currentPlan,
+                    focused,
+                    prompt,
+                    _settings,
+                    status =>
+                    {
+                        if (this.InvokeRequired)
+                        {
+                            this.Invoke(new Action(() => _lblCopilotStatus.Text = status));
+                        }
+                        else
+                        {
+                            _lblCopilotStatus.Text = status;
+                        }
+                    });
+
+                _currentPlan = updatedPlan;
+                RenderSchemaPlan(_currentPlan);
+
+                _tsbDeploy.Enabled = true;
+                _btnDeployFromSchema.Enabled = true;
+                _btnDeployFromSchema.Text = "🚀 Deploy Delta Changes to Dataverse";
+                _tsbDeploy.Text = "🚀 Deploy Delta";
+
+                _lblCopilotStatus.Text = "✅ Delta changes applied to plan! Review color-coded diff.";
+                _lblCopilotStatus.ForeColor = Color.FromArgb(16, 124, 65);
+
+                AppendChatMessage("AI Copilot", string.Format("Applied changes to plan based on instruction:\n\"{0}\"\n\nReview the highlighted diff in the Schema Review tab and click '🚀 Deploy Delta Changes' when ready.", prompt));
+                _txtCopilotPrompt.Text = "";
+            }
+            catch (Exception ex)
+            {
+                _lblCopilotStatus.Text = "Error applying AI changes: " + ex.Message;
+                _lblCopilotStatus.ForeColor = Color.Red;
+                MessageBox.Show("AI Copilot encountered an error:\n\n" + ex.Message, "Copilot Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+            finally
+            {
+                _btnApplyCopilot.Enabled = true;
+            }
+        }
+
+        #endregion
 
         private void SetupLogsTab()
         {
@@ -469,14 +1146,22 @@ namespace DataverseAI.TextToSolution
                 _settings = new PluginSettings();
             }
 
-            AppendChatMessage("System", "Welcome to Text-to-Solution AI!\nDescribe the tables, fields, and relationships you need, or select a template on the left. The AI will generate a complete Dataverse Solution schema with 3-column form layouts and navigation for review before deploying.");
+            AppendChatMessage("System", "Welcome to Text-to-Solution AI!\nDescribe the tables, fields, and relationships you need, or select a template on the left. You can also load an existing unmanaged solution from Dataverse using the dropdown above to reverse-engineer and modify it with the AI Copilot!");
             UpdateConnectionStatus();
+            if (this.Service != null)
+            {
+                LoadUnmanagedSolutionsDropdown();
+            }
         }
 
         public override void UpdateConnection(Microsoft.Xrm.Sdk.IOrganizationService newService, McTools.Xrm.Connection.ConnectionDetail detail, string actionName, object parameter)
         {
             base.UpdateConnection(newService, detail, actionName, parameter);
             UpdateConnectionStatus();
+            if (this.Service != null)
+            {
+                LoadUnmanagedSolutionsDropdown();
+            }
         }
 
         private void UpdateConnectionStatus()
@@ -492,12 +1177,139 @@ namespace DataverseAI.TextToSolution
                     this.ConnectionDetail.Organization, 
                     solVersion);
                 _tslConnectionStatus.ForeColor = Color.FromArgb(16, 124, 65); // Green
+                if (_tsbLoadSolution != null) _tsbLoadSolution.Enabled = (_tscSolutions != null && _tscSolutions.SelectedItem != null);
             }
             else
             {
                 _tslConnectionStatus.Text = string.Format("Not connected to Dataverse | Solution Version: {0}", solVersion);
                 _tslConnectionStatus.ForeColor = Color.Red;
+                if (_tsbLoadSolution != null) _tsbLoadSolution.Enabled = false;
             }
+        }
+
+        private void LoadUnmanagedSolutionsDropdown()
+        {
+            if (this.Service == null) return;
+
+            WorkAsync(new WorkAsyncInfo
+            {
+                Message = "Querying unmanaged solutions from Dataverse...",
+                Work = (worker, args) =>
+                {
+                    var loader = new DataverseSolutionLoader(this.Service, null, null);
+                    args.Result = loader.GetUnmanagedSolutions();
+                },
+                PostWorkCallBack = (args) =>
+                {
+                    if (args.Error != null)
+                    {
+                        AppendChatMessage("System", "Notice querying solutions: " + args.Error.Message);
+                        return;
+                    }
+
+                    var solutions = args.Result as List<SolutionSummary>;
+                    if (solutions != null && _tscSolutions != null)
+                    {
+                        _tscSolutions.Items.Clear();
+                        foreach (var sol in solutions)
+                        {
+                            _tscSolutions.Items.Add(sol);
+                        }
+
+                        if (_tscSolutions.Items.Count > 0)
+                        {
+                            _tscSolutions.SelectedIndex = 0;
+                            _tsbLoadSolution.Enabled = true;
+                        }
+                    }
+                }
+            });
+        }
+
+        private void LoadSelectedSolution()
+        {
+            if (this.Service == null)
+            {
+                MessageBox.Show("Please connect to Dataverse first.", "Not Connected", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            var selected = _tscSolutions != null ? _tscSolutions.SelectedItem as SolutionSummary : null;
+            if (selected == null)
+            {
+                MessageBox.Show("Please select an unmanaged solution from the dropdown.", "No Solution Selected", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+
+            string solUniqueName = selected.UniqueName;
+
+            _tabControl.SelectedTab = _tabLogs;
+            _lblLogStatus.Text = string.Format("Reverse-engineering solution '{0}' ({1}) from Dataverse...", selected.FriendlyName, selected.UniqueName);
+            _progressBar.Value = 0;
+            _rtbLogs.Clear();
+
+            _tsbLoadSolution.Enabled = false;
+            _tsbDeploy.Enabled = false;
+            _btnDeployFromSchema.Enabled = false;
+
+            WorkAsync(new WorkAsyncInfo
+            {
+                Message = string.Format("Reverse-engineering '{0}' metadata, forms & scripts...", selected.FriendlyName),
+                Work = (worker, args) =>
+                {
+                    var loader = new DataverseSolutionLoader(
+                        this.Service,
+                        (msg, level) => worker.ReportProgress(0, new DeploymentLogEntry { Message = msg, Level = level }),
+                        (pct, status) => worker.ReportProgress(pct, status)
+                    );
+
+                    args.Result = loader.LoadSolution(solUniqueName);
+                },
+                ProgressChanged = (args) =>
+                {
+                    if (args.UserState is DeploymentLogEntry)
+                    {
+                        AppendLogEntry((DeploymentLogEntry)args.UserState);
+                    }
+                    else if (args.UserState is string)
+                    {
+                        _lblLogStatus.Text = (string)args.UserState;
+                        if (args.ProgressPercentage > 0 && args.ProgressPercentage <= 100)
+                        {
+                            _progressBar.Value = args.ProgressPercentage;
+                        }
+                    }
+                },
+                PostWorkCallBack = (args) =>
+                {
+                    _tsbLoadSolution.Enabled = true;
+
+                    if (args.Error != null)
+                    {
+                        _lblLogStatus.Text = "Failed to load solution.";
+                        AppendLogEntry(new DeploymentLogEntry { Level = LogLevel.Error, Message = "CRITICAL LOAD ERROR: " + args.Error.Message });
+                        MessageBox.Show("Error loading solution from Dataverse:\n\n" + args.Error.Message, "Load Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                        return;
+                    }
+
+                    var plan = args.Result as SolutionPlan;
+                    if (plan != null)
+                    {
+                        _currentPlan = plan;
+                        _isLiveSolutionLoaded = true;
+                        RenderSchemaPlan(plan);
+                        _tabControl.SelectedTab = _tabSchema;
+
+                        _tsbDeploy.Enabled = true;
+                        _btnDeployFromSchema.Enabled = true;
+                        _btnDeployFromSchema.Text = "🚀 Deploy Delta Changes to Dataverse";
+                        _tsbDeploy.Text = "🚀 Deploy Delta";
+
+                        AppendChatMessage("System", string.Format("✅ Successfully loaded live solution '{0}' ({1} tables, {2} client scripts) from Dataverse!\nSelect any table in Schema Review and use the 💬 AI Copilot panel to request additions, layout changes, or script updates.",
+                            plan.Solution.DisplayName, plan.Tables.Count, plan.Tables.Sum(t => t.ClientScripts != null ? t.ClientScripts.Count : 0)));
+                    }
+                }
+            });
         }
 
         #endregion
@@ -718,6 +1530,7 @@ namespace DataverseAI.TextToSolution
                     Checked = table.IsSelected,
                     Tag = table
                 };
+                ApplyActionStyling(tableNode, table.Action, string.Format("📁 Table: {0} [{1}]", table.DisplayName, table.SchemaName));
 
                 // Primary Attribute
                 var primaryNode = new TreeNode(string.Format("🔑 Primary: {0} [{1}] (Text)", table.PrimaryAttributeDisplayName, table.PrimaryAttributeName))
@@ -739,11 +1552,13 @@ namespace DataverseAI.TextToSolution
                             details += string.Format(" [{0}]", string.Join(", ", attr.ChoiceOptions));
                         }
 
-                        var attrNode = new TreeNode(string.Format("• {0} [{1}] — {2}{3}", attr.DisplayName, attr.SchemaName, details, (attr.IsRequired ? " *" : "")))
+                        string attrBaseText = string.Format("• {0} [{1}] — {2}{3}", attr.DisplayName, attr.SchemaName, details, (attr.IsRequired ? " *" : ""));
+                        var attrNode = new TreeNode(attrBaseText)
                         {
                             Checked = attr.IsSelected,
                             Tag = attr
                         };
+                        ApplyActionStyling(attrNode, attr.Action, attrBaseText);
                         attrsNode.Nodes.Add(attrNode);
                     }
                     tableNode.Nodes.Add(attrsNode);
@@ -755,11 +1570,13 @@ namespace DataverseAI.TextToSolution
                     var relsNode = new TreeNode(string.Format("🔗 Relationships ({0})", table.Relationships.Count)) { Checked = true };
                     foreach (var rel in table.Relationships)
                     {
-                        var relNode = new TreeNode(string.Format("Lookup: {0} -> Parent: {1}", rel.LookupAttributeDisplayName, rel.ParentTable))
+                        string relBaseText = string.Format("Lookup: {0} -> Parent: {1}", rel.LookupAttributeDisplayName, rel.ParentTable);
+                        var relNode = new TreeNode(relBaseText)
                         {
                             Checked = rel.IsSelected,
                             Tag = rel
                         };
+                        ApplyActionStyling(relNode, rel.Action, relBaseText);
                         relsNode.Nodes.Add(relNode);
                     }
                     tableNode.Nodes.Add(relsNode);
@@ -776,11 +1593,13 @@ namespace DataverseAI.TextToSolution
                     foreach (var script in table.ClientScripts)
                     {
                         int handlerCount = (script.EventHandlers != null) ? script.EventHandlers.Count : 0;
-                        var scriptNode = new TreeNode(string.Format("📜 {0} ({1} handlers)", script.ScriptName, handlerCount))
+                        string scriptBaseText = string.Format("📜 {0} ({1} handlers)", script.ScriptName, handlerCount);
+                        var scriptNode = new TreeNode(scriptBaseText)
                         {
                             Checked = true,
                             Tag = script
                         };
+                        ApplyActionStyling(scriptNode, script.Action, scriptBaseText);
                         if (script.EventHandlers != null)
                         {
                             foreach (var eh in script.EventHandlers)
@@ -799,6 +1618,21 @@ namespace DataverseAI.TextToSolution
                     tableNode.Nodes.Add(scriptsNode);
                 }
 
+                // List View Columns
+                if (table.ViewColumns != null && table.ViewColumns.Count > 0)
+                {
+                    var viewsNode = new TreeNode(string.Format("👁️ List View Columns ({0})", table.ViewColumns.Count))
+                    {
+                        Checked = true,
+                        ForeColor = Color.DarkSlateBlue
+                    };
+                    foreach (var vc in table.ViewColumns)
+                    {
+                        viewsNode.Nodes.Add(new TreeNode("• " + vc) { Checked = true, ForeColor = Color.FromArgb(0, 90, 158) });
+                    }
+                    tableNode.Nodes.Add(viewsNode);
+                }
+
                 // Automation badges
                 var automationsNode = new TreeNode("⚡ Automations: 3-Col Form Layout, JS Script & SiteMap SubArea")
                 {
@@ -813,26 +1647,14 @@ namespace DataverseAI.TextToSolution
             _treeSchema.Nodes.Add(root);
             root.ExpandAll();
 
-            // Render summary and recommendations
-            _rtbSummary.Clear();
-            _rtbSummary.SelectionFont = new Font("Segoe UI", 11F, FontStyle.Bold);
-            _rtbSummary.AppendText("Architecture & Automations Summary\n\n");
+            // Render Diff Summary and architecture details
+            UpdateDiffSummary();
 
-            _rtbSummary.SelectionFont = new Font("Segoe UI", 9.5F, FontStyle.Regular);
-            _rtbSummary.AppendText(string.Format("• Form Layout: Arranged into 3-column rows across General, Details, and Notes sections.\n" +
-                                                 "• SiteMap Navigation: Tables will be automatically added to the active App navigation.\n" +
-                                                 "• Client Scripts: Scaffolded JavaScript WebResource registered on form OnLoad.\n\n" +
-                                                 "{0}\n\n", plan.Summary ?? "No summary provided."));
-
-            if (plan.Recommendations != null && plan.Recommendations.Count > 0)
+            // Pre-select first table if available
+            if (plan.Tables.Count > 0 && root.Nodes.Count > 0)
             {
-                _rtbSummary.SelectionFont = new Font("Segoe UI", 10F, FontStyle.Bold);
-                _rtbSummary.AppendText("Architect Recommendations:\n");
-                _rtbSummary.SelectionFont = new Font("Segoe UI", 9.5F, FontStyle.Regular);
-                foreach (var rec in plan.Recommendations)
-                {
-                    _rtbSummary.AppendText(string.Format("• {0}\n", rec));
-                }
+                _treeSchema.SelectedNode = root.Nodes[0];
+                UpdateFocusedTableFromNode(root.Nodes[0]);
             }
         }
 
@@ -925,7 +1747,20 @@ namespace DataverseAI.TextToSolution
                         (pct, status) => worker.ReportProgress(pct, status)
                     );
 
-                    deployer.Deploy(_currentPlan);
+                    bool hasDeltaActions = _currentPlan != null && _currentPlan.Tables != null &&
+                        _currentPlan.Tables.Any(t => t.Action == ComponentAction.Update || t.Action == ComponentAction.Delete ||
+                            (t.Attributes != null && t.Attributes.Any(a => a.Action == ComponentAction.Update || a.Action == ComponentAction.Delete)) ||
+                            (t.Relationships != null && t.Relationships.Any(r => r.Action == ComponentAction.Update || r.Action == ComponentAction.Delete)) ||
+                            (t.ClientScripts != null && t.ClientScripts.Any(s => s.Action == ComponentAction.Update || s.Action == ComponentAction.Delete)));
+
+                    if (hasDeltaActions || _isLiveSolutionLoaded)
+                    {
+                        deployer.DeployDelta(_currentPlan);
+                    }
+                    else
+                    {
+                        deployer.Deploy(_currentPlan);
+                    }
                 },
                 ProgressChanged = (args) =>
                 {
@@ -957,7 +1792,11 @@ namespace DataverseAI.TextToSolution
                     {
                         _lblLogStatus.Text = "Deployment completed successfully!";
                         _progressBar.Value = 100;
-                        MessageBox.Show("Dataverse Solution, Tables, 3-Column Form Layouts, Client Scripts, and SiteMap navigation have been deployed and published successfully!", "Deployment Complete", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                        if (_currentPlan != null)
+                        {
+                            RenderSchemaPlan(_currentPlan);
+                        }
+                        MessageBox.Show("Dataverse Solution, Tables, Form Layouts, Client Scripts, and SiteMap navigation have been deployed and published successfully!", "Deployment Complete", MessageBoxButtons.OK, MessageBoxIcon.Information);
                     }
                 }
             });

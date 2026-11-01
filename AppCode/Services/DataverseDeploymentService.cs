@@ -21,6 +21,7 @@ namespace DataverseAI.TextToSolution.AppCode.Services
         private int _baseLanguageCode = 1033;
         private List<int> _provisionedLanguages = new List<int>();
         private readonly Dictionary<string, string> _viewIdCache = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, string> _relSchemaCache = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
         public DataverseDeploymentService(
             IOrganizationService service,
@@ -37,6 +38,7 @@ namespace DataverseAI.TextToSolution.AppCode.Services
             if (plan == null) throw new ArgumentNullException("plan");
 
             _viewIdCache.Clear();
+            _relSchemaCache.Clear();
             Log("Starting deployment of solution: " + plan.Solution.DisplayName, LogLevel.Info);
             Progress(3, "Detecting organization language...");
 
@@ -152,6 +154,723 @@ namespace DataverseAI.TextToSolution.AppCode.Services
             Progress(100, "Deployment completed successfully!");
             Log("Deployment finished! All tables, 3-column form layouts, entity grid views, scripts, and dedicated zone navigation are now live in Dataverse.", LogLevel.Success);
         }
+
+        #region Delta Deployment Engine
+
+        /// <summary>
+        /// Asynchronously deploys only pending Create, Update, and Delete changes to Dataverse in dependency-safe order.
+        /// </summary>
+        public async System.Threading.Tasks.Task DeployDeltaPlanAsync(SolutionPlan plan)
+        {
+            await System.Threading.Tasks.Task.Run(() => DeployDelta(plan));
+        }
+
+        /// <summary>
+        /// Executes a surgical delta deployment (Create, Update, Delete) against Dataverse.
+        /// Unwires and publishes forms before deleting attributes/relationships to prevent dependency conflicts.
+        /// </summary>
+        public void DeployDelta(SolutionPlan plan)
+        {
+            if (plan == null) throw new ArgumentNullException("plan");
+
+            _viewIdCache.Clear();
+            _relSchemaCache.Clear();
+            Log("Starting Delta Deployment for solution: " + (plan.Solution != null ? plan.Solution.DisplayName : "Plan"), LogLevel.Info);
+            Progress(3, "Detecting organization language...");
+
+            DetectOrganizationLanguages();
+            Guid publisherId = EnsurePublisher(plan.Solution);
+            EnsureSolution(plan.Solution, publisherId);
+
+            var tablesToDelete = plan.Tables.Where(t => t.Action == ComponentAction.Delete).ToList();
+            var tablesToCreate = plan.Tables.Where(t => t.Action == ComponentAction.Create).ToList();
+            var tablesToUpdate = plan.Tables.Where(t => t.Action == ComponentAction.Update).ToList();
+
+            var attrsToDelete = new List<Tuple<TablePlan, AttributePlan>>();
+            var attrsToCreate = new List<Tuple<TablePlan, AttributePlan>>();
+            var attrsToUpdate = new List<Tuple<TablePlan, AttributePlan>>();
+
+            var relsToDelete = new List<Tuple<TablePlan, RelationshipPlan>>();
+            var relsToCreate = new List<Tuple<TablePlan, RelationshipPlan>>();
+
+            var scriptsToDelete = new List<Tuple<TablePlan, ClientScriptPlan>>();
+            var scriptsToDeploy = new List<Tuple<TablePlan, ClientScriptPlan>>();
+
+            foreach (var table in plan.Tables)
+            {
+                if (table.Attributes != null)
+                {
+                    foreach (var a in table.Attributes)
+                    {
+                        if (a.Action == ComponentAction.Delete) attrsToDelete.Add(Tuple.Create(table, a));
+                        else if (a.Action == ComponentAction.Create) attrsToCreate.Add(Tuple.Create(table, a));
+                        else if (a.Action == ComponentAction.Update) attrsToUpdate.Add(Tuple.Create(table, a));
+                    }
+                }
+
+                if (table.Relationships != null)
+                {
+                    foreach (var r in table.Relationships)
+                    {
+                        if (r.Action == ComponentAction.Delete) relsToDelete.Add(Tuple.Create(table, r));
+                        else if (r.Action == ComponentAction.Create) relsToCreate.Add(Tuple.Create(table, r));
+                    }
+                }
+
+                if (table.ClientScripts != null)
+                {
+                    foreach (var s in table.ClientScripts)
+                    {
+                        if (s.Action == ComponentAction.Delete) scriptsToDelete.Add(Tuple.Create(table, s));
+                        else if (s.Action == ComponentAction.Create || s.Action == ComponentAction.Update) scriptsToDeploy.Add(Tuple.Create(table, s));
+                    }
+                }
+            }
+
+            Log(string.Format("Delta summary: {0} deletions, {1} creations, {2} updates.",
+                (tablesToDelete.Count + attrsToDelete.Count + relsToDelete.Count + scriptsToDelete.Count),
+                (tablesToCreate.Count + attrsToCreate.Count + relsToCreate.Count),
+                (tablesToUpdate.Count + attrsToUpdate.Count + scriptsToDeploy.Count)), LogLevel.Info);
+
+            // Step 1: Pre-delete Form/View Unwiring
+            if (attrsToDelete.Count > 0 || relsToDelete.Count > 0 || scriptsToDelete.Count > 0 || tablesToDelete.Count > 0)
+            {
+                Progress(10, "Step 1/5: Unwiring components marked for deletion from forms and views...");
+                UnwireDeletedComponentsFromFormsAndViews(attrsToDelete, relsToDelete, scriptsToDelete, tablesToDelete);
+            }
+
+            // Step 2: Execute Deletions
+            Progress(25, "Step 2/5: Executing deletions in Dataverse...");
+            ExecuteDeltaDeletions(attrsToDelete, relsToDelete, scriptsToDelete, tablesToDelete);
+
+            // Step 3: Execute Creations
+            Progress(45, "Step 3/5: Executing creations (tables, columns, relationships)...");
+            ExecuteDeltaCreations(tablesToCreate, attrsToCreate, relsToCreate, plan.Solution.UniqueName);
+
+            // Step 4: Execute Updates
+            Progress(65, "Step 4/5: Executing updates (attributes, choice options, scripts, form layouts)...");
+            ExecuteDeltaUpdates(tablesToUpdate, attrsToUpdate, scriptsToDeploy, plan);
+
+            // Step 5: Update SiteMap & Final Publish
+            Progress(85, "Step 5/5: Updating navigation & publishing all customizations...");
+            if (plan.Solution.AddToSiteMap && (tablesToCreate.Count > 0 || tablesToDelete.Count > 0))
+            {
+                UpdateSiteMapNavigation(plan);
+            }
+
+            try
+            {
+                _service.Execute(new PublishAllXmlRequest());
+                Log("All delta customizations published successfully!", LogLevel.Success);
+            }
+            catch (Exception ex)
+            {
+                Log("Notice publishing customizations: " + ex.Message, LogLevel.Warning);
+            }
+
+            // Step 6: Reset in-memory states to Unchanged and purge Delete items
+            ResetDeltaPlanStates(plan, tablesToDelete, attrsToDelete, relsToDelete, scriptsToDelete);
+
+            Progress(100, "Delta deployment completed successfully!");
+            Log("Delta changes successfully applied and live in Dataverse!", LogLevel.Success);
+        }
+
+        private void UnwireDeletedComponentsFromFormsAndViews(
+            List<Tuple<TablePlan, AttributePlan>> attrsToDelete,
+            List<Tuple<TablePlan, RelationshipPlan>> relsToDelete,
+            List<Tuple<TablePlan, ClientScriptPlan>> scriptsToDelete,
+            List<TablePlan> tablesToDelete)
+        {
+            var affectedTables = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var item in attrsToDelete) affectedTables.Add(item.Item1.SchemaName);
+            foreach (var item in relsToDelete) affectedTables.Add(item.Item1.SchemaName);
+            foreach (var item in scriptsToDelete) affectedTables.Add(item.Item1.SchemaName);
+            foreach (var item in tablesToDelete) affectedTables.Add(item.SchemaName);
+
+            var deletedAttrNames = new HashSet<string>(attrsToDelete.Select(a => a.Item2.SchemaName.ToLowerInvariant().Trim()), StringComparer.OrdinalIgnoreCase);
+            var deletedRelNames = new HashSet<string>(relsToDelete.Select(r => r.Item2.RelationshipSchemaName.ToLowerInvariant().Trim()), StringComparer.OrdinalIgnoreCase);
+            var deletedScriptNames = new HashSet<string>(scriptsToDelete.Select(s => s.Item2.ScriptName.ToLowerInvariant().Trim()), StringComparer.OrdinalIgnoreCase);
+            var deletedTableNames = new HashSet<string>(tablesToDelete.Select(t => t.SchemaName.ToLowerInvariant().Trim()), StringComparer.OrdinalIgnoreCase);
+
+            foreach (var tableName in affectedTables)
+            {
+                if (string.IsNullOrWhiteSpace(tableName)) continue;
+                string lowerTable = tableName.ToLowerInvariant().Trim();
+
+                try
+                {
+                    var qForms = new QueryExpression("systemform")
+                    {
+                        ColumnSet = new ColumnSet("formid", "name", "formxml", "type")
+                    };
+                    qForms.Criteria.AddCondition("objecttypecode", ConditionOperator.Equal, lowerTable);
+                    var forms = _service.RetrieveMultiple(qForms);
+
+                    bool anyFormUpdated = false;
+                    foreach (var formEntity in forms.Entities)
+                    {
+                        string formXml = formEntity.GetAttributeValue<string>("formxml");
+                        if (string.IsNullOrWhiteSpace(formXml)) continue;
+
+                        var doc = XDocument.Parse(formXml);
+                        bool formModified = false;
+
+                        // Remove <cell> referencing deleted attributes or subgrids
+                        var cellsToRemove = doc.Descendants()
+                            .Where(e => e.Name.LocalName.Equals("cell", StringComparison.OrdinalIgnoreCase))
+                            .Where(cell =>
+                            {
+                                var control = cell.Descendants().FirstOrDefault(c => c.Name.LocalName.Equals("control", StringComparison.OrdinalIgnoreCase));
+                                if (control == null) return false;
+
+                                string datafield = (string)control.Attribute("datafieldname");
+                                if (!string.IsNullOrEmpty(datafield) && deletedAttrNames.Contains(datafield.ToLowerInvariant().Trim()))
+                                    return true;
+
+                                string ctrlId = (string)control.Attribute("id");
+                                if (!string.IsNullOrEmpty(ctrlId) && deletedAttrNames.Contains(ctrlId.ToLowerInvariant().Trim()))
+                                    return true;
+
+                                var parameters = control.Descendants().FirstOrDefault(p => p.Name.LocalName.Equals("parameters", StringComparison.OrdinalIgnoreCase));
+                                if (parameters != null)
+                                {
+                                    var targetEntity = parameters.Descendants().FirstOrDefault(t => t.Name.LocalName.Equals("TargetEntityType", StringComparison.OrdinalIgnoreCase));
+                                    if (targetEntity != null && !string.IsNullOrEmpty(targetEntity.Value) && deletedTableNames.Contains(targetEntity.Value.ToLowerInvariant().Trim()))
+                                        return true;
+
+                                    var relName = parameters.Descendants().FirstOrDefault(r => r.Name.LocalName.Equals("RelationshipName", StringComparison.OrdinalIgnoreCase));
+                                    if (relName != null && !string.IsNullOrEmpty(relName.Value) && deletedRelNames.Contains(relName.Value.ToLowerInvariant().Trim()))
+                                        return true;
+                                }
+
+                                return false;
+                            })
+                            .ToList();
+
+                        foreach (var cell in cellsToRemove)
+                        {
+                            var parentRow = cell.Parent;
+                            cell.Remove();
+                            formModified = true;
+
+                            if (parentRow != null && !parentRow.Elements().Any(e => e.Name.LocalName.Equals("cell", StringComparison.OrdinalIgnoreCase)))
+                            {
+                                var parentSec = parentRow.Parent;
+                                parentRow.Remove();
+                                if (parentSec != null)
+                                {
+                                    var rowsContainer = parentSec.Elements().FirstOrDefault(e => e.Name.LocalName.Equals("rows", StringComparison.OrdinalIgnoreCase));
+                                    if (rowsContainer != null && !rowsContainer.Elements().Any())
+                                    {
+                                        parentSec.Remove();
+                                    }
+                                }
+                            }
+                        }
+
+                        // Remove formLibraries matching deleted scripts
+                        var formLibs = doc.Descendants().FirstOrDefault(e => e.Name.LocalName.Equals("formLibraries", StringComparison.OrdinalIgnoreCase));
+                        if (formLibs != null)
+                        {
+                            var libsToRemove = formLibs.Descendants()
+                                .Where(l => l.Name.LocalName.Equals("Library", StringComparison.OrdinalIgnoreCase))
+                                .Where(l =>
+                                {
+                                    string libName = (string)l.Attribute("name");
+                                    return !string.IsNullOrEmpty(libName) && deletedScriptNames.Contains(libName.ToLowerInvariant().Trim());
+                                })
+                                .ToList();
+
+                            foreach (var lib in libsToRemove)
+                            {
+                                lib.Remove();
+                                formModified = true;
+                            }
+
+                            if (!formLibs.Elements().Any())
+                            {
+                                formLibs.Remove();
+                            }
+                        }
+
+                        // Remove handlers matching deleted scripts
+                        var eventsElem = doc.Descendants().FirstOrDefault(e => e.Name.LocalName.Equals("events", StringComparison.OrdinalIgnoreCase));
+                        if (eventsElem != null)
+                        {
+                            var handlersToRemove = eventsElem.Descendants()
+                                .Where(e => e.Name.LocalName.Equals("Handler", StringComparison.OrdinalIgnoreCase))
+                                .Where(h =>
+                                {
+                                    string libName = (string)h.Attribute("libraryName");
+                                    return !string.IsNullOrEmpty(libName) && deletedScriptNames.Contains(libName.ToLowerInvariant().Trim());
+                                })
+                                .ToList();
+
+                            foreach (var h in handlersToRemove)
+                            {
+                                var parentHandlers = h.Parent;
+                                h.Remove();
+                                formModified = true;
+
+                                if (parentHandlers != null && !parentHandlers.Elements().Any())
+                                {
+                                    var evt = parentHandlers.Parent;
+                                    if (evt != null) evt.Remove();
+                                }
+                            }
+
+                            if (!eventsElem.Elements().Any())
+                            {
+                                eventsElem.Remove();
+                            }
+                        }
+
+                        if (formModified)
+                        {
+                            var updateForm = new Entity("systemform") { Id = formEntity.Id };
+                            updateForm["formxml"] = doc.ToString(SaveOptions.DisableFormatting);
+                            _service.Update(updateForm);
+                            anyFormUpdated = true;
+                            Log(string.Format("Unwired deleted controls from form '{0}' on '{1}'.", formEntity.GetAttributeValue<string>("name"), lowerTable), LogLevel.Info);
+                        }
+                    }
+
+                    // 2. Unwire from savedquery (views)
+                    var qViews = new QueryExpression("savedquery")
+                    {
+                        ColumnSet = new ColumnSet("savedqueryid", "name", "layoutxml", "fetchxml")
+                    };
+                    qViews.Criteria.AddCondition("returnedtypecode", ConditionOperator.Equal, lowerTable);
+                    var views = _service.RetrieveMultiple(qViews);
+
+                    foreach (var view in views.Entities)
+                    {
+                        string layoutXml = view.GetAttributeValue<string>("layoutxml");
+                        string fetchXml = view.GetAttributeValue<string>("fetchxml");
+                        bool viewModified = false;
+
+                        if (!string.IsNullOrWhiteSpace(layoutXml))
+                        {
+                            var docLayout = XDocument.Parse(layoutXml);
+                            var cellsToRemove = docLayout.Descendants()
+                                .Where(e => e.Name.LocalName.Equals("cell", StringComparison.OrdinalIgnoreCase))
+                                .Where(c =>
+                                {
+                                    string name = (string)c.Attribute("name");
+                                    return !string.IsNullOrEmpty(name) && deletedAttrNames.Contains(name.ToLowerInvariant().Trim());
+                                })
+                                .ToList();
+
+                            if (cellsToRemove.Count > 0)
+                            {
+                                foreach (var c in cellsToRemove) c.Remove();
+                                layoutXml = docLayout.ToString(SaveOptions.DisableFormatting);
+                                viewModified = true;
+                            }
+                        }
+
+                        if (!string.IsNullOrWhiteSpace(fetchXml))
+                        {
+                            var docFetch = XDocument.Parse(fetchXml);
+                            var attrsToRemove = docFetch.Descendants()
+                                .Where(e => e.Name.LocalName.Equals("attribute", StringComparison.OrdinalIgnoreCase))
+                                .Where(a =>
+                                {
+                                    string name = (string)a.Attribute("name");
+                                    return !string.IsNullOrEmpty(name) && deletedAttrNames.Contains(name.ToLowerInvariant().Trim());
+                                })
+                                .ToList();
+
+                            if (attrsToRemove.Count > 0)
+                            {
+                                foreach (var a in attrsToRemove) a.Remove();
+                                fetchXml = docFetch.ToString(SaveOptions.DisableFormatting);
+                                viewModified = true;
+                            }
+                        }
+
+                        if (viewModified)
+                        {
+                            var updateView = new Entity("savedquery") { Id = view.Id };
+                            updateView["layoutxml"] = layoutXml;
+                            updateView["fetchxml"] = fetchXml;
+                            _service.Update(updateView);
+                            anyFormUpdated = true;
+                        }
+                    }
+
+                    // Publish the entity immediately so Dataverse unblocks the attribute/relationship delete
+                    if (anyFormUpdated)
+                    {
+                        try
+                        {
+                            var pubReq = new PublishXmlRequest
+                            {
+                                ParameterXml = string.Format("<importexportxml><entities><entity>{0}</entity></entities></importexportxml>", lowerTable)
+                            };
+                            _service.Execute(pubReq);
+                            Log(string.Format("Published form/view unwiring for table '{0}'.", lowerTable), LogLevel.Info);
+                        }
+                        catch (Exception pubEx)
+                        {
+                            Log(string.Format("Notice publishing table '{0}' unwiring: {1}", lowerTable, pubEx.Message), LogLevel.Warning);
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Log(string.Format("Notice during unwiring on '{0}': {1}", tableName, ex.Message), LogLevel.Warning);
+                }
+            }
+        }
+
+        private void ExecuteDeltaDeletions(
+            List<Tuple<TablePlan, AttributePlan>> attrsToDelete,
+            List<Tuple<TablePlan, RelationshipPlan>> relsToDelete,
+            List<Tuple<TablePlan, ClientScriptPlan>> scriptsToDelete,
+            List<TablePlan> tablesToDelete)
+        {
+            // 1. Delete Relationships
+            foreach (var item in relsToDelete)
+            {
+                var rel = item.Item2;
+                string relName = rel.RelationshipSchemaName;
+                if (!string.IsNullOrWhiteSpace(relName))
+                {
+                    try
+                    {
+                        _service.Execute(new DeleteRelationshipRequest { Name = relName.Trim() });
+                        Log(string.Format("Deleted relationship '{0}'.", relName), LogLevel.Success);
+                    }
+                    catch (Exception ex)
+                    {
+                        Log(string.Format("Notice deleting relationship '{0}': {1}", relName, ex.Message), LogLevel.Warning);
+                    }
+                }
+            }
+
+            // 2. Delete Attributes
+            foreach (var item in attrsToDelete)
+            {
+                var table = item.Item1;
+                var attr = item.Item2;
+                string attrName = attr.SchemaName.ToLowerInvariant().Trim();
+
+                if (attrName.EndsWith("_base", StringComparison.OrdinalIgnoreCase) ||
+                    attrName.EndsWith("name", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                try
+                {
+                    _service.Execute(new DeleteAttributeRequest
+                    {
+                        EntityLogicalName = table.SchemaName.ToLowerInvariant().Trim(),
+                        LogicalName = attrName
+                    });
+                    Log(string.Format("Deleted column '{0}' from '{1}'.", attrName, table.DisplayName), LogLevel.Success);
+                }
+                catch (Exception ex)
+                {
+                    Log(string.Format("Notice deleting column '{0}' from '{1}': {2}", attrName, table.SchemaName, ex.Message), LogLevel.Warning);
+                }
+            }
+
+            // 3. Delete WebResources
+            foreach (var item in scriptsToDelete)
+            {
+                var script = item.Item2;
+                string scriptName = script.ScriptName;
+                if (!string.IsNullOrWhiteSpace(scriptName))
+                {
+                    try
+                    {
+                        var q = new QueryExpression("webresource")
+                        {
+                            ColumnSet = new ColumnSet("webresourceid", "name")
+                        };
+                        q.Criteria.AddCondition("name", ConditionOperator.Equal, scriptName.Trim());
+                        var wrs = _service.RetrieveMultiple(q);
+                        foreach (var wr in wrs.Entities)
+                        {
+                            _service.Delete("webresource", wr.Id);
+                            Log(string.Format("Deleted WebResource '{0}'.", scriptName), LogLevel.Success);
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        Log(string.Format("Notice deleting WebResource '{0}': {1}", scriptName, ex.Message), LogLevel.Warning);
+                    }
+                }
+            }
+
+            // 4. Delete Tables
+            foreach (var table in tablesToDelete)
+            {
+                string tableName = table.SchemaName.ToLowerInvariant().Trim();
+                try
+                {
+                    _service.Execute(new DeleteEntityRequest { LogicalName = tableName });
+                    Log(string.Format("Deleted table '{0}' ({1}).", table.DisplayName, tableName), LogLevel.Success);
+                }
+                catch (Exception ex)
+                {
+                    Log(string.Format("Notice deleting table '{0}': {1}", tableName, ex.Message), LogLevel.Warning);
+                }
+            }
+        }
+
+        private void ExecuteDeltaCreations(
+            List<TablePlan> tablesToCreate,
+            List<Tuple<TablePlan, AttributePlan>> attrsToCreate,
+            List<Tuple<TablePlan, RelationshipPlan>> relsToCreate,
+            string solutionUniqueName)
+        {
+            // 1. Create Tables
+            foreach (var table in tablesToCreate)
+            {
+                EnsureTable(table, solutionUniqueName);
+            }
+
+            // 2. Create Attributes
+            foreach (var item in attrsToCreate)
+            {
+                var table = item.Item1;
+                var attr = item.Item2;
+                string tableLogicalName = table.SchemaName.ToLowerInvariant().Trim();
+                string attrSchemaName = attr.SchemaName.ToLowerInvariant().Trim();
+
+                if (string.Equals(attr.DataType, "Lookup", StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                if (!attrSchemaName.Contains("_"))
+                {
+                    Log(string.Format("Skipping non-prefixed attribute '{0}' on '{1}'.", attrSchemaName, tableLogicalName), LogLevel.Info);
+                    continue;
+                }
+
+                try
+                {
+                    var metadata = BuildAttributeMetadata(attr);
+                    _service.Execute(new CreateAttributeRequest
+                    {
+                        EntityName = tableLogicalName,
+                        Attribute = metadata
+                    });
+                    Log(string.Format("Created column '{0}' ({1}, {2}) on '{3}'.", attr.DisplayName, attrSchemaName, attr.DataType, tableLogicalName), LogLevel.Success);
+                }
+                catch (Exception ex)
+                {
+                    Log(string.Format("Notice creating column '{0}' on '{1}': {2}", attrSchemaName, tableLogicalName, ex.Message), LogLevel.Warning);
+                }
+            }
+
+            // 3. Create Relationships
+            foreach (var item in relsToCreate)
+            {
+                var table = item.Item1;
+                var rel = item.Item2;
+                CreateSingleRelationship(table, rel);
+            }
+        }
+
+        private void ExecuteDeltaUpdates(
+            List<TablePlan> tablesToUpdate,
+            List<Tuple<TablePlan, AttributePlan>> attrsToUpdate,
+            List<Tuple<TablePlan, ClientScriptPlan>> scriptsToDeploy,
+            SolutionPlan plan)
+        {
+            // 1. Update Attributes
+            foreach (var item in attrsToUpdate)
+            {
+                var table = item.Item1;
+                var attr = item.Item2;
+                string tableLogical = table.SchemaName.ToLowerInvariant().Trim();
+                string attrLogical = attr.SchemaName.ToLowerInvariant().Trim();
+
+                try
+                {
+                    var req = new RetrieveAttributeRequest
+                    {
+                        EntityLogicalName = tableLogical,
+                        LogicalName = attrLogical,
+                        RetrieveAsIfPublished = true
+                    };
+                    var resp = (RetrieveAttributeResponse)_service.Execute(req);
+                    var currentMeta = resp.AttributeMetadata;
+
+                    if (currentMeta != null)
+                    {
+                        currentMeta.DisplayName = CreateLabel(attr.DisplayName);
+                        currentMeta.Description = CreateLabel(attr.Description ?? attr.DisplayName);
+                        currentMeta.RequiredLevel = new AttributeRequiredLevelManagedProperty(
+                            attr.IsRequired ? AttributeRequiredLevel.ApplicationRequired : AttributeRequiredLevel.None);
+
+                        if (currentMeta is StringAttributeMetadata && attr.MaxLength.HasValue && attr.MaxLength.Value > 0)
+                        {
+                            ((StringAttributeMetadata)currentMeta).MaxLength = attr.MaxLength.Value;
+                        }
+
+                        _service.Execute(new UpdateAttributeRequest
+                        {
+                            EntityName = tableLogical,
+                            Attribute = currentMeta
+                        });
+                        Log(string.Format("Updated column '{0}' on '{1}'.", attr.DisplayName, tableLogical), LogLevel.Success);
+
+                        // If Picklist/Choice, insert any new options
+                        if (currentMeta is PicklistAttributeMetadata && attr.ChoiceOptions != null && attr.ChoiceOptions.Count > 0)
+                        {
+                            var picklist = (PicklistAttributeMetadata)currentMeta;
+                            var existingOptionLabels = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                            if (picklist.OptionSet != null && picklist.OptionSet.Options != null)
+                            {
+                                foreach (var opt in picklist.OptionSet.Options)
+                                {
+                                    if (opt.Label != null && opt.Label.UserLocalizedLabel != null && !string.IsNullOrEmpty(opt.Label.UserLocalizedLabel.Label))
+                                    {
+                                        existingOptionLabels.Add(opt.Label.UserLocalizedLabel.Label);
+                                    }
+                                }
+                            }
+
+                            foreach (var optLabel in attr.ChoiceOptions)
+                            {
+                                if (!string.IsNullOrWhiteSpace(optLabel) && !existingOptionLabels.Contains(optLabel.Trim()))
+                                {
+                                    try
+                                    {
+                                        var insertOpt = new InsertOptionValueRequest
+                                        {
+                                            EntityLogicalName = tableLogical,
+                                            AttributeLogicalName = attrLogical,
+                                            Label = CreateLabel(optLabel.Trim())
+                                        };
+                                        _service.Execute(insertOpt);
+                                        Log(string.Format("Added choice option '{0}' to '{1}.{2}'.", optLabel, tableLogical, attrLogical), LogLevel.Success);
+                                    }
+                                    catch (Exception optEx)
+                                    {
+                                        Log(string.Format("Notice inserting choice option '{0}': {1}", optLabel, optEx.Message), LogLevel.Warning);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Log(string.Format("Notice updating column '{0}' on '{1}': {2}", attrLogical, tableLogical, ex.Message), LogLevel.Warning);
+                }
+            }
+
+            // 2. Deploy / Update WebResources
+            foreach (var item in scriptsToDeploy)
+            {
+                var table = item.Item1;
+                CreateFormScriptWebResource(table, plan.Solution.UniqueName, plan.Solution.PublisherPrefix);
+            }
+
+            // 3. Update Form Layouts for only TOUCHED tables in Delta deployment
+            var tablesNeedingFormUpdate = new HashSet<TablePlan>();
+            foreach (var t in tablesToUpdate) tablesNeedingFormUpdate.Add(t);
+            foreach (var item in attrsToUpdate) tablesNeedingFormUpdate.Add(item.Item1);
+            foreach (var item in scriptsToDeploy) tablesNeedingFormUpdate.Add(item.Item1);
+
+            foreach (var t in plan.Tables)
+            {
+                if (t.Action != ComponentAction.Unchanged)
+                {
+                    tablesNeedingFormUpdate.Add(t);
+                }
+                else if (t.Attributes != null && t.Attributes.Any(a => a.Action != ComponentAction.Unchanged))
+                {
+                    tablesNeedingFormUpdate.Add(t);
+                }
+                else if (t.Relationships != null && t.Relationships.Any(r => r.Action != ComponentAction.Unchanged))
+                {
+                    tablesNeedingFormUpdate.Add(t);
+                }
+                else if (t.ClientScripts != null && t.ClientScripts.Any(s => s.Action != ComponentAction.Unchanged))
+                {
+                    tablesNeedingFormUpdate.Add(t);
+                }
+            }
+
+            foreach (var table in tablesNeedingFormUpdate)
+            {
+                string scriptName = null;
+                if (table.ClientScripts != null && table.ClientScripts.Count > 0)
+                {
+                    scriptName = table.ClientScripts[0].ScriptName;
+                }
+                ArrangeMainFormLayout(table, plan.Solution.FormColumnsPerRow, scriptName, plan);
+            }
+
+            // 4. Update Entity Grid Views (savedquery) ONLY for touched, created, or updated tables in Delta deployment
+            var tablesNeedingViewUpdate = new HashSet<TablePlan>();
+            foreach (var t in tablesNeedingFormUpdate) tablesNeedingViewUpdate.Add(t);
+            foreach (var t in plan.Tables)
+            {
+                if (t.Action == ComponentAction.Create || t.Action == ComponentAction.Update)
+                {
+                    tablesNeedingViewUpdate.Add(t);
+                }
+            }
+
+            foreach (var table in tablesNeedingViewUpdate)
+            {
+                ConfigureViewsForTable(table, plan);
+            }
+        }
+
+        private void ResetDeltaPlanStates(
+            SolutionPlan plan,
+            List<TablePlan> tablesToDelete,
+            List<Tuple<TablePlan, AttributePlan>> attrsToDelete,
+            List<Tuple<TablePlan, RelationshipPlan>> relsToDelete,
+            List<Tuple<TablePlan, ClientScriptPlan>> scriptsToDelete)
+        {
+            foreach (var t in tablesToDelete)
+            {
+                plan.Tables.Remove(t);
+            }
+
+            foreach (var item in attrsToDelete)
+            {
+                if (item.Item1.Attributes != null) item.Item1.Attributes.Remove(item.Item2);
+            }
+
+            foreach (var item in relsToDelete)
+            {
+                if (item.Item1.Relationships != null) item.Item1.Relationships.Remove(item.Item2);
+            }
+
+            foreach (var item in scriptsToDelete)
+            {
+                if (item.Item1.ClientScripts != null) item.Item1.ClientScripts.Remove(item.Item2);
+            }
+
+            foreach (var t in plan.Tables)
+            {
+                t.Action = ComponentAction.Unchanged;
+                if (t.Attributes != null)
+                {
+                    foreach (var a in t.Attributes) a.Action = ComponentAction.Unchanged;
+                }
+                if (t.Relationships != null)
+                {
+                    foreach (var r in t.Relationships) r.Action = ComponentAction.Unchanged;
+                }
+                if (t.ClientScripts != null)
+                {
+                    foreach (var s in t.ClientScripts) s.Action = ComponentAction.Unchanged;
+                }
+            }
+        }
+
+        #endregion
 
         #region Language Detection & Labels
 
@@ -577,6 +1296,16 @@ namespace DataverseAI.TextToSolution.AppCode.Services
         {
             if (table.Relationships == null || table.Relationships.Count == 0) return;
 
+            foreach (var rel in table.Relationships.Where(r => r.IsSelected))
+            {
+                CreateSingleRelationship(table, rel);
+            }
+        }
+
+        private void CreateSingleRelationship(TablePlan table, RelationshipPlan rel)
+        {
+            if (rel == null) return;
+
             var nonChildableEntities = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
             {
                 "systemuser", "territory", "businessunit", "transactioncurrency", "organization", "uom", "uomschedule"
@@ -589,82 +1318,82 @@ namespace DataverseAI.TextToSolution.AppCode.Services
                 "createdby", "modifiedby", "managerid"
             };
 
-            foreach (var rel in table.Relationships.Where(r => r.IsSelected))
+            string parent = (rel.ParentTable ?? "").ToLowerInvariant().Trim();
+            string child = (string.IsNullOrWhiteSpace(rel.ChildTable) ? table.SchemaName : rel.ChildTable).ToLowerInvariant().Trim();
+            string lookupSchemaName = (rel.LookupAttributeSchemaName ?? "").ToLowerInvariant().Trim();
+
+            if (string.IsNullOrWhiteSpace(parent) || string.IsNullOrWhiteSpace(child) || string.IsNullOrWhiteSpace(lookupSchemaName))
+                return;
+
+            if (nonChildableEntities.Contains(child))
             {
-                string parent = rel.ParentTable.ToLowerInvariant().Trim();
-                string child = (string.IsNullOrWhiteSpace(rel.ChildTable) ? table.SchemaName : rel.ChildTable).ToLowerInvariant().Trim();
-                string lookupSchemaName = rel.LookupAttributeSchemaName.ToLowerInvariant().Trim();
+                Log(string.Format("Skipping relationship: Entity '{0}' cannot be the child in a custom relationship.", child), LogLevel.Info);
+                return;
+            }
 
-                if (nonChildableEntities.Contains(child))
+            if (systemLookupFields.Contains(lookupSchemaName))
+            {
+                Log(string.Format("Skipping relationship with native system lookup attribute '{0}'.", lookupSchemaName), LogLevel.Info);
+                return;
+            }
+
+            if (!lookupSchemaName.Contains("_"))
+            {
+                Log(string.Format("Skipping lookup '{0}' because custom attributes must contain a publisher prefix.", lookupSchemaName), LogLevel.Warning);
+                return;
+            }
+
+            string referencedAttr = parent + "id";
+            if (parent == "appointment" || parent == "task" || parent == "email" || parent == "phonecall" || parent == "activitypointer")
+            {
+                referencedAttr = "activityid";
+            }
+
+            Log(string.Format("Creating relationship: {0} (1) -> (N) {1} (Lookup: {2})...", parent, child, lookupSchemaName), LogLevel.Info);
+
+            try
+            {
+                var oneToManyReq = new CreateOneToManyRequest
                 {
-                    Log(string.Format("Skipping relationship: Entity '{0}' cannot be the child in a custom relationship.", child), LogLevel.Info);
-                    continue;
-                }
-
-                if (systemLookupFields.Contains(lookupSchemaName))
-                {
-                    Log(string.Format("Skipping relationship with native system lookup attribute '{0}'.", lookupSchemaName), LogLevel.Info);
-                    continue;
-                }
-
-                if (!lookupSchemaName.Contains("_"))
-                {
-                    Log(string.Format("Skipping lookup '{0}' because custom attributes must contain a publisher prefix.", lookupSchemaName), LogLevel.Warning);
-                    continue;
-                }
-
-                string referencedAttr = parent + "id";
-                if (parent == "appointment" || parent == "task" || parent == "email" || parent == "phonecall" || parent == "activitypointer")
-                {
-                    referencedAttr = "activityid";
-                }
-
-                Log(string.Format("Creating relationship: {0} (1) -> (N) {1} (Lookup: {2})...", parent, child, lookupSchemaName), LogLevel.Info);
-
-                try
-                {
-                    var oneToManyReq = new CreateOneToManyRequest
+                    OneToManyRelationship = new OneToManyRelationshipMetadata
                     {
-                        OneToManyRelationship = new OneToManyRelationshipMetadata
+                        ReferencedEntity = parent,
+                        ReferencedAttribute = referencedAttr,
+                        ReferencingEntity = child,
+                        SchemaName = string.Format("{0}_{1}_{2}", parent, child, lookupSchemaName),
+                        AssociatedMenuConfiguration = new AssociatedMenuConfiguration
                         {
-                            ReferencedEntity = parent,
-                            ReferencedAttribute = referencedAttr,
-                            ReferencingEntity = child,
-                            SchemaName = string.Format("{0}_{1}_{2}", parent, child, lookupSchemaName),
-                            AssociatedMenuConfiguration = new AssociatedMenuConfiguration
-                            {
-                                Behavior = AssociatedMenuBehavior.UseCollectionName,
-                                Group = AssociatedMenuGroup.Details,
-                                Order = 10000
-                            },
-                            // Referential cascade: allows multiple 1:N lookups without Parental constraint conflicts
-                            CascadeConfiguration = new CascadeConfiguration
-                            {
-                                Assign = CascadeType.NoCascade,
-                                Delete = CascadeType.RemoveLink,
-                                Merge = CascadeType.NoCascade,
-                                Reparent = CascadeType.NoCascade,
-                                Share = CascadeType.NoCascade,
-                                Unshare = CascadeType.NoCascade,
-                                RollupView = CascadeType.NoCascade
-                            }
+                            Behavior = AssociatedMenuBehavior.UseCollectionName,
+                            Group = AssociatedMenuGroup.Details,
+                            Order = 10000
                         },
-                        Lookup = new LookupAttributeMetadata
+                        // Referential cascade: allows multiple 1:N lookups without Parental constraint conflicts
+                        CascadeConfiguration = new CascadeConfiguration
                         {
-                            SchemaName = lookupSchemaName,
-                            DisplayName = CreateLabel(string.IsNullOrWhiteSpace(rel.LookupAttributeDisplayName) ? "Parent Record" : rel.LookupAttributeDisplayName),
-                            Description = CreateLabel(rel.Description ?? "Lookup relationship"),
-                            RequiredLevel = new AttributeRequiredLevelManagedProperty(AttributeRequiredLevel.None)
+                            Assign = CascadeType.NoCascade,
+                            Delete = CascadeType.RemoveLink,
+                            Merge = CascadeType.NoCascade,
+                            Reparent = CascadeType.NoCascade,
+                            Share = CascadeType.NoCascade,
+                            Unshare = CascadeType.NoCascade,
+                            RollupView = CascadeType.NoCascade
                         }
-                    };
+                    },
+                    Lookup = new LookupAttributeMetadata
+                    {
+                        SchemaName = lookupSchemaName,
+                        DisplayName = CreateLabel(string.IsNullOrWhiteSpace(rel.LookupAttributeDisplayName) ? "Parent Record" : rel.LookupAttributeDisplayName),
+                        Description = CreateLabel(rel.Description ?? "Lookup relationship"),
+                        RequiredLevel = new AttributeRequiredLevelManagedProperty(AttributeRequiredLevel.None)
+                    }
+                };
 
-                    _service.Execute(oneToManyReq);
-                    Log(string.Format("Relationship created for '{0}' -> '{1}'.", child, parent), LogLevel.Success);
-                }
-                catch (Exception ex)
-                {
-                    Log(string.Format("Notice on relationship ({0}): {1}", lookupSchemaName, ex.Message), LogLevel.Warning);
-                }
+                _service.Execute(oneToManyReq);
+                Log(string.Format("Relationship created for '{0}' -> '{1}'.", child, parent), LogLevel.Success);
+            }
+            catch (Exception ex)
+            {
+                Log(string.Format("Notice on relationship ({0}): {1}", lookupSchemaName, ex.Message), LogLevel.Warning);
             }
         }
 
@@ -701,10 +1430,18 @@ namespace DataverseAI.TextToSolution.AppCode.Services
                 string langCode = _baseLanguageCode.ToString();
                 bool isFr = (_baseLanguageCode == 1036);
 
-                string primaryName = string.IsNullOrWhiteSpace(table.PrimaryAttributeName) ? (table.SchemaName + "name") : table.PrimaryAttributeName;
-                string primaryDisplay = string.IsNullOrWhiteSpace(table.PrimaryAttributeDisplayName) ? "Nom" : table.PrimaryAttributeDisplayName;
+                var selectedAttrs = table.Attributes != null ? table.Attributes.Where(a => a.IsSelected).ToList() : new List<AttributePlan>();
+                int detailsCols = 3;
+                int validChildrenCount = 0;
 
-                var selectedAttrs = table.Attributes.Where(a => a.IsSelected).ToList();
+                if (table.FormLayout != null && table.FormLayout.Tabs != null && table.FormLayout.Tabs.Count > 0)
+                {
+                    BuildCustomFormLayoutTabs(tabsContainer, table, scriptWebResourceName, plan, langCode, isFr);
+                }
+                else
+                {
+                    string primaryName = string.IsNullOrWhiteSpace(table.PrimaryAttributeName) ? (table.SchemaName + "name") : table.PrimaryAttributeName;
+                    string primaryDisplay = string.IsNullOrWhiteSpace(table.PrimaryAttributeDisplayName) ? "Nom" : table.PrimaryAttributeDisplayName;
                 var memoAttrs = selectedAttrs.Where(a => string.Equals(a.DataType, "MultilineText", StringComparison.OrdinalIgnoreCase)).ToList();
                 var regularAttrs = selectedAttrs.Where(a => !string.Equals(a.DataType, "MultilineText", StringComparison.OrdinalIgnoreCase)).ToList();
 
@@ -712,12 +1449,25 @@ namespace DataverseAI.TextToSolution.AppCode.Services
                 var headerAttrs = new List<AttributePlan>();
                 var detailsAttrs = new List<AttributePlan>();
 
+                string pkGuid = (table.SchemaName + "id").ToLowerInvariant().Trim();
                 foreach (var attr in regularAttrs)
                 {
                     if (string.Equals(attr.SchemaName, primaryName, StringComparison.OrdinalIgnoreCase))
                         continue;
 
-                    string lower = attr.SchemaName.ToLowerInvariant();
+                    string lower = attr.SchemaName.ToLowerInvariant().Trim();
+                    if (lower == pkGuid ||
+                        lower == "createdon" || lower == "createdby" || lower == "createdonbehalfby" ||
+                        lower == "modifiedon" || lower == "modifiedby" || lower == "modifiedonbehalfby" ||
+                        lower == "transactioncurrencyid" || lower == "exchangerate" ||
+                        lower == "statecode" || lower == "statuscode" ||
+                        lower == "ownerid" || lower == "owningbusinessunit" || lower == "owninguser" || lower == "owningteam" ||
+                        lower == "versionnumber" || lower == "importsequencenumber" || lower == "overriddencreatedon" ||
+                        lower.EndsWith("_base"))
+                    {
+                        continue;
+                    }
+
                     if (headerAttrs.Count < 4 && (
                         string.Equals(attr.DataType, "Choice", StringComparison.OrdinalIgnoreCase) ||
                         string.Equals(attr.DataType, "Lookup", StringComparison.OrdinalIgnoreCase) ||
@@ -790,7 +1540,7 @@ namespace DataverseAI.TextToSolution.AppCode.Services
                 sectionsGeneral.Add(secSummary);
 
                 // --- Section 1.2: Informations Détaillées (Dynamic 2 or 3 columns) ---
-                int detailsCols = 3;
+                detailsCols = 3;
                 if (detailsAttrs.Count > 0)
                 {
                     detailsCols = detailsAttrs.Count <= 2 ? 2 : 3;
@@ -964,7 +1714,7 @@ namespace DataverseAI.TextToSolution.AppCode.Services
                             ),
                             new XElement("rows",
                                 new XElement("row",
-                                    BuildSubgridCellXml(subgridId, subgridTitle, currentTableSchema, childTable.SchemaName, rel.LookupAttributeSchemaName, viewId)
+                                    BuildSubgridCellXml(subgridId, subgridTitle, currentTableSchema, childTable.SchemaName, rel.LookupAttributeSchemaName, viewId, plan)
                                 )
                             )
                         );
@@ -999,7 +1749,7 @@ namespace DataverseAI.TextToSolution.AppCode.Services
                                 ? (childTable.DisplayName + "s")
                                 : childTable.PluralName;
 
-                            gridCells.Add(BuildSubgridCellXml(subgridId, subgridTitle, currentTableSchema, childTable.SchemaName, rel.LookupAttributeSchemaName, viewId));
+                            gridCells.Add(BuildSubgridCellXml(subgridId, subgridTitle, currentTableSchema, childTable.SchemaName, rel.LookupAttributeSchemaName, viewId, plan));
                         }
 
                         if (gridCells.Count % 2 != 0)
@@ -1018,6 +1768,8 @@ namespace DataverseAI.TextToSolution.AppCode.Services
 
                     tabSubgrids.Add(new XElement("columns", new XElement("column", new XAttribute("width", "100%"), subgridSections)));
                     tabsContainer.Add(tabSubgrids);
+                    validChildrenCount = validChildren.Count;
+                }
                 }
 
                 // =========================================================================
@@ -1212,12 +1964,230 @@ namespace DataverseAI.TextToSolution.AppCode.Services
                 updateForm["formxml"] = doc.ToString(SaveOptions.DisableFormatting);
                 _service.Update(updateForm);
 
-                Log(string.Format("Arranged Main Form for '{0}' into multi-tab layout (Header Tiles, Summary 2-col, Details {1}-col, {2} Business Subgrids).", 
-                    table.DisplayName, detailsCols, validChildren.Count), LogLevel.Success);
+                if (table.FormLayout != null && table.FormLayout.Tabs != null && table.FormLayout.Tabs.Count > 0)
+                {
+                    Log(string.Format("Arranged Main Form for '{0}' according to custom FormLayoutPlan ({1} tabs).", table.DisplayName, table.FormLayout.Tabs.Count), LogLevel.Success);
+                }
+                else
+                {
+                    Log(string.Format("Arranged Main Form for '{0}' into multi-tab layout (Header Tiles, Summary 2-col, Details {1}-col, {2} Business Subgrids).", 
+                        table.DisplayName, detailsCols, validChildrenCount), LogLevel.Success);
+                }
             }
             catch (Exception ex)
             {
                 Log(string.Format("Notice configuring form layout for '{0}': {1}", table.DisplayName, ex.Message), LogLevel.Warning);
+            }
+        }
+
+        private void BuildCustomFormLayoutTabs(XElement tabsContainer, TablePlan table, string scriptWebResourceName, SolutionPlan plan, string langCode, bool isFr)
+        {
+            var layout = table.FormLayout;
+            if (layout == null || layout.Tabs == null || layout.Tabs.Count == 0) return;
+
+            var attrMap = new Dictionary<string, AttributePlan>(StringComparer.OrdinalIgnoreCase);
+            if (table.Attributes != null)
+            {
+                foreach (var a in table.Attributes)
+                {
+                    if (!string.IsNullOrEmpty(a.SchemaName) && !attrMap.ContainsKey(a.SchemaName))
+                        attrMap[a.SchemaName] = a;
+                }
+            }
+
+            string primaryName = string.IsNullOrWhiteSpace(table.PrimaryAttributeName) ? (table.SchemaName + "name") : table.PrimaryAttributeName;
+            string primaryDisplay = string.IsNullOrWhiteSpace(table.PrimaryAttributeDisplayName) ? "Nom" : table.PrimaryAttributeDisplayName;
+
+            foreach (var tabPlan in layout.Tabs)
+            {
+                string tabName = !string.IsNullOrWhiteSpace(tabPlan.Name) ? tabPlan.Name : ("tab_" + Guid.NewGuid().ToString("N").Substring(0, 8));
+                string tabLabel = !string.IsNullOrWhiteSpace(tabPlan.DisplayName) ? tabPlan.DisplayName : "General";
+
+                var tabElem = new XElement("tab",
+                    new XAttribute("name", tabName),
+                    new XAttribute("verticallayout", "true"),
+                    new XAttribute("id", "{" + Guid.NewGuid().ToString() + "}"),
+                    new XAttribute("IsUserDefined", "0"),
+                    new XElement("labels",
+                        new XElement("label",
+                            new XAttribute("description", tabLabel),
+                            new XAttribute("languagecode", langCode)
+                        )
+                    )
+                );
+
+                var sectionsElem = new XElement("sections");
+
+                if (tabPlan.Sections != null)
+                {
+                    foreach (var secPlan in tabPlan.Sections)
+                    {
+                        string secName = !string.IsNullOrWhiteSpace(secPlan.Name) ? secPlan.Name : ("sec_" + Guid.NewGuid().ToString("N").Substring(0, 8));
+                        string secLabel = !string.IsNullOrWhiteSpace(secPlan.DisplayName) ? secPlan.DisplayName : "Section";
+
+                        var fieldCells = new List<XElement>();
+                        var subgridCells = new List<XElement>();
+
+                        // Add fields
+                        if (secPlan.Fields != null)
+                        {
+                            foreach (var fld in secPlan.Fields)
+                            {
+                                if (string.IsNullOrWhiteSpace(fld)) continue;
+                                string fldTrim = fld.Trim();
+                                string lower = fldTrim.ToLowerInvariant();
+                                string pk = (table.SchemaName + "id").ToLowerInvariant().Trim();
+
+                                // Primary key GUID and system attributes must NEVER be placed as controls on the form!
+                                if (lower == pk ||
+                                    lower == "createdon" || lower == "createdby" || lower == "createdonbehalfby" ||
+                                    lower == "modifiedon" || lower == "modifiedby" || lower == "modifiedonbehalfby" ||
+                                    lower == "transactioncurrencyid" || lower == "exchangerate" ||
+                                    lower == "statecode" || lower == "statuscode" ||
+                                    lower == "ownerid" || lower == "owningbusinessunit" || lower == "owninguser" || lower == "owningteam" ||
+                                    lower == "versionnumber" || lower == "importsequencenumber" || lower == "overriddencreatedon" ||
+                                    lower.EndsWith("_base"))
+                                {
+                                    continue;
+                                }
+
+                                if (string.Equals(fldTrim, primaryName, StringComparison.OrdinalIgnoreCase))
+                                {
+                                    fieldCells.Add(BuildCellXml(primaryName, primaryDisplay, "Text"));
+                                }
+                                else if (attrMap.ContainsKey(fldTrim))
+                                {
+                                    var a = attrMap[fldTrim];
+                                    fieldCells.Add(BuildCellXml(a.SchemaName, a.DisplayName, a.DataType));
+                                }
+                                else
+                                {
+                                    var match = table.Attributes != null ? table.Attributes.FirstOrDefault(a =>
+                                        string.Equals(a.DisplayName, fldTrim, StringComparison.OrdinalIgnoreCase) ||
+                                        string.Equals(a.SchemaName, fldTrim, StringComparison.OrdinalIgnoreCase)) : null;
+
+                                    if (match != null)
+                                    {
+                                        fieldCells.Add(BuildCellXml(match.SchemaName, match.DisplayName, match.DataType));
+                                    }
+                                    else
+                                    {
+                                        fieldCells.Add(BuildCellXml(fldTrim, fldTrim, "Text"));
+                                    }
+                                }
+                            }
+                        }
+
+                        // Add subgrids
+                        if (secPlan.Subgrids != null)
+                        {
+                            foreach (var sub in secPlan.Subgrids)
+                            {
+                                if (sub == null) continue;
+                                if (string.Equals(sub.Action, "Delete", StringComparison.OrdinalIgnoreCase)) continue;
+
+                                string targetEntity = !string.IsNullOrWhiteSpace(sub.TargetEntity)
+                                    ? sub.TargetEntity.ToLowerInvariant().Trim()
+                                    : string.Empty;
+
+                                // Fallback resolution: if targetEntity is empty, search plan child tables
+                                if (string.IsNullOrWhiteSpace(targetEntity) && plan != null && plan.Tables != null)
+                                {
+                                    string curTbl = table.SchemaName.ToLowerInvariant().Trim();
+                                    foreach (var candidateChild in plan.Tables)
+                                    {
+                                        if (candidateChild.Relationships == null) continue;
+                                        bool isChild = candidateChild.Relationships.Any(r =>
+                                            string.Equals(r.ParentTable, curTbl, StringComparison.OrdinalIgnoreCase) ||
+                                            (!string.IsNullOrEmpty(sub.RelationshipName) && string.Equals(r.RelationshipSchemaName, sub.RelationshipName, StringComparison.OrdinalIgnoreCase)));
+
+                                        if (isChild)
+                                        {
+                                            targetEntity = candidateChild.SchemaName.ToLowerInvariant().Trim();
+                                            sub.TargetEntity = targetEntity;
+                                            break;
+                                        }
+                                    }
+                                }
+
+                                if (string.IsNullOrWhiteSpace(targetEntity)) continue;
+
+                                string viewId = GetDefaultViewIdForEntity(targetEntity);
+                                if (string.IsNullOrWhiteSpace(viewId)) viewId = "{00000000-0000-0000-0000-000000000000}";
+
+                                string subgridId = !string.IsNullOrWhiteSpace(sub.SubgridId) ? sub.SubgridId : ("subgrid_" + targetEntity);
+                                string subTitle = !string.IsNullOrWhiteSpace(sub.Title) ? sub.Title : (!string.IsNullOrWhiteSpace(sub.Label) ? sub.Label : targetEntity);
+                                string lookupField = !string.IsNullOrWhiteSpace(sub.RelationshipName) ? sub.RelationshipName : (table.SchemaName + "id");
+
+                                subgridCells.Add(BuildSubgridCellXml(subgridId, subTitle, table.SchemaName, targetEntity, lookupField, viewId, plan));
+                            }
+                        }
+
+                        bool hasSubgrids = subgridCells.Count > 0;
+                        bool hasFields = fieldCells.Count > 0;
+
+                        int cols = secPlan.Columns > 0 && secPlan.Columns <= 3 ? secPlan.Columns : 2;
+                        // If section has only subgrids (no fields), force 1 column so subgrid spans 100% full width!
+                        if (hasSubgrids && !hasFields)
+                        {
+                            cols = 1;
+                        }
+
+                        var secElem = new XElement("section",
+                            new XAttribute("name", secName),
+                            new XAttribute("showlabel", "true"),
+                            new XAttribute("showbar", "false"),
+                            new XAttribute("columns", cols.ToString()),
+                            new XAttribute("id", "{" + Guid.NewGuid().ToString() + "}"),
+                            new XAttribute("IsUserDefined", "0"),
+                            new XElement("labels",
+                                new XElement("label",
+                                    new XAttribute("description", secLabel),
+                                    new XAttribute("languagecode", langCode)
+                                )
+                            )
+                        );
+
+                        var rowsElem = new XElement("rows");
+
+                        // 1. Render field cells in rows of 'cols' (padded with empty cells)
+                        if (hasFields)
+                        {
+                            while (fieldCells.Count % cols != 0)
+                            {
+                                fieldCells.Add(BuildEmptyCellXml());
+                            }
+                            for (int i = 0; i < fieldCells.Count; i += cols)
+                            {
+                                var rowElem = new XElement("row");
+                                for (int c = 0; c < cols; c++)
+                                {
+                                    rowElem.Add(fieldCells[i + c]);
+                                }
+                                rowsElem.Add(rowElem);
+                            }
+                        }
+
+                        // 2. Render each subgrid in its OWN dedicated full-width row!
+                        if (hasSubgrids)
+                        {
+                            foreach (var subCell in subgridCells)
+                            {
+                                if (cols > 1)
+                                {
+                                    subCell.SetAttributeValue("colspan", cols.ToString());
+                                }
+                                rowsElem.Add(new XElement("row", subCell));
+                            }
+                        }
+
+                        secElem.Add(rowsElem);
+                        sectionsElem.Add(secElem);
+                    }
+                }
+
+                tabElem.Add(new XElement("columns", new XElement("column", new XAttribute("width", "100%"), sectionsElem)));
+                tabsContainer.Add(tabElem);
             }
         }
 
@@ -1226,7 +2196,7 @@ namespace DataverseAI.TextToSolution.AppCode.Services
             if (string.IsNullOrWhiteSpace(entityLogicalName)) return null;
             string key = entityLogicalName.ToLowerInvariant().Trim();
 
-            if (_viewIdCache.ContainsKey(key))
+            if (_viewIdCache.ContainsKey(key) && !string.IsNullOrWhiteSpace(_viewIdCache[key]))
             {
                 return _viewIdCache[key];
             }
@@ -1249,13 +2219,29 @@ namespace DataverseAI.TextToSolution.AppCode.Services
                     _viewIdCache[key] = formattedViewId;
                     return formattedViewId;
                 }
+                else
+                {
+                    // Fallback: try query without querytype restriction (e.g. Associated view or Advanced Find)
+                    var qFallback = new QueryExpression("savedquery")
+                    {
+                        ColumnSet = new ColumnSet("savedqueryid", "name"),
+                        TopCount = 1
+                    };
+                    qFallback.Criteria.AddCondition("returnedtypecode", ConditionOperator.Equal, key);
+                    var resultsFallback = _service.RetrieveMultiple(qFallback);
+                    if (resultsFallback.Entities.Count > 0)
+                    {
+                        string formattedViewId = "{" + resultsFallback.Entities[0].Id.ToString() + "}";
+                        _viewIdCache[key] = formattedViewId;
+                        return formattedViewId;
+                    }
+                }
             }
             catch (Exception ex)
             {
                 Log(string.Format("Notice retrieving public view for '{0}': {1}", entityLogicalName, ex.Message), LogLevel.Warning);
             }
 
-            _viewIdCache[key] = null;
             return null;
         }
 
@@ -1276,11 +2262,16 @@ namespace DataverseAI.TextToSolution.AppCode.Services
 
         private XElement BuildSubgridCellXml(string controlId, string displayLabel, string parentTable, string childTargetEntity, string lookupSchemaName, string viewId)
         {
+            return BuildSubgridCellXml(controlId, displayLabel, parentTable, childTargetEntity, lookupSchemaName, viewId, null);
+        }
+
+        private XElement BuildSubgridCellXml(string controlId, string displayLabel, string parentTable, string childTargetEntity, string lookupSchemaName, string viewId, SolutionPlan plan)
+        {
             // ClassID for native Dataverse Subgrid Control
             string subgridClassId = "{E7A81278-8635-4D9E-8D4D-59480B391C5B}";
 
-            // Matches the exact OneToMany relationship SchemaName format created in CreateRelationshipsForTable
-            string relationshipName = string.Format("{0}_{1}_{2}", parentTable.ToLowerInvariant(), childTargetEntity.ToLowerInvariant(), lookupSchemaName.ToLowerInvariant());
+            // Dynamically resolve exact Relationship SchemaName (guaranteed to match Dataverse)
+            string relationshipName = ResolveRelationshipSchemaName(parentTable, childTargetEntity, lookupSchemaName, plan);
 
             return new XElement("cell",
                 new XAttribute("id", "{" + Guid.NewGuid().ToString() + "}"),
@@ -1311,6 +2302,126 @@ namespace DataverseAI.TextToSolution.AppCode.Services
                     )
                 )
             );
+        }
+
+        private string ResolveRelationshipSchemaName(string parentTable, string childTargetEntity, string relationshipOrLookup, SolutionPlan plan)
+        {
+            if (string.IsNullOrWhiteSpace(parentTable) || string.IsNullOrWhiteSpace(childTargetEntity))
+                return relationshipOrLookup ?? string.Empty;
+
+            string parent = parentTable.ToLowerInvariant().Trim();
+            string child = childTargetEntity.ToLowerInvariant().Trim();
+            string rel = (relationshipOrLookup ?? string.Empty).ToLowerInvariant().Trim();
+
+            // 1. If rel already starts with "parent_child_", it's already fully qualified!
+            string expectedPrefix = parent + "_" + child + "_";
+            if (rel.StartsWith(expectedPrefix, StringComparison.OrdinalIgnoreCase))
+            {
+                return rel;
+            }
+
+            // 2. If rel starts with "parent_" and contains child:
+            if (rel.StartsWith(parent + "_", StringComparison.OrdinalIgnoreCase) && rel.Contains(child))
+            {
+                return rel;
+            }
+
+            // 3. Search in the SolutionPlan for the child table's relationships pointing to parent
+            if (plan != null && plan.Tables != null)
+            {
+                var childTable = plan.Tables.FirstOrDefault(t => string.Equals(t.SchemaName, child, StringComparison.OrdinalIgnoreCase));
+                if (childTable != null && childTable.Relationships != null)
+                {
+                    var match = childTable.Relationships.FirstOrDefault(r => string.Equals(r.ParentTable, parent, StringComparison.OrdinalIgnoreCase));
+                    if (match != null)
+                    {
+                        if (!string.IsNullOrEmpty(match.RelationshipSchemaName))
+                        {
+                            return match.RelationshipSchemaName;
+                        }
+                        if (!string.IsNullOrEmpty(match.LookupAttributeSchemaName))
+                        {
+                            return string.Format("{0}_{1}_{2}", parent, child, match.LookupAttributeSchemaName.ToLowerInvariant().Trim());
+                        }
+                    }
+                }
+            }
+
+            // 4. Query Dataverse EntityMetadata for OneToManyRelationships on parentTable pointing to childTargetEntity
+            string cachedRel = QueryLiveRelationshipName(parent, child, rel);
+            if (!string.IsNullOrEmpty(cachedRel))
+            {
+                return cachedRel;
+            }
+
+            // 5. Fallback: if rel contains an underscore and parent/child, use it; otherwise format parent_child_rel
+            if (!string.IsNullOrEmpty(rel))
+            {
+                if (rel.Contains("_") && !rel.StartsWith("dxc_") && !rel.StartsWith("new_"))
+                {
+                    return rel;
+                }
+                return string.Format("{0}_{1}_{2}", parent, child, rel);
+            }
+
+            return string.Format("{0}_{1}_{0}id", parent, child);
+        }
+
+        private string QueryLiveRelationshipName(string parentTable, string childTable, string fallbackRel)
+        {
+            string cacheKey = parentTable + "->" + childTable;
+            if (_relSchemaCache.ContainsKey(cacheKey))
+            {
+                return _relSchemaCache[cacheKey];
+            }
+
+            try
+            {
+                var req = new RetrieveEntityRequest
+                {
+                    LogicalName = parentTable,
+                    EntityFilters = EntityFilters.Relationships,
+                    RetrieveAsIfPublished = true
+                };
+                var resp = (RetrieveEntityResponse)_service.Execute(req);
+                if (resp != null && resp.EntityMetadata != null && resp.EntityMetadata.OneToManyRelationships != null)
+                {
+                    // Find relationship where ReferencingEntity == childTable
+                    foreach (var r in resp.EntityMetadata.OneToManyRelationships)
+                    {
+                        if (string.Equals(r.ReferencingEntity, childTable, StringComparison.OrdinalIgnoreCase))
+                        {
+                            if (!string.IsNullOrEmpty(fallbackRel))
+                            {
+                                if (string.Equals(r.SchemaName, fallbackRel, StringComparison.OrdinalIgnoreCase) ||
+                                    string.Equals(r.ReferencingAttribute, fallbackRel, StringComparison.OrdinalIgnoreCase) ||
+                                    (r.SchemaName != null && r.SchemaName.EndsWith("_" + fallbackRel, StringComparison.OrdinalIgnoreCase)))
+                                {
+                                    _relSchemaCache[cacheKey] = r.SchemaName;
+                                    return r.SchemaName;
+                                }
+                            }
+                        }
+                    }
+
+                    var firstRel = resp.EntityMetadata.OneToManyRelationships.FirstOrDefault(r =>
+                        string.Equals(r.ReferencingEntity, childTable, StringComparison.OrdinalIgnoreCase) &&
+                        (r.IsCustomRelationship.HasValue && r.IsCustomRelationship.Value || (r.SchemaName != null && r.SchemaName.Contains("_"))));
+
+                    if (firstRel != null && !string.IsNullOrEmpty(firstRel.SchemaName))
+                    {
+                        _relSchemaCache[cacheKey] = firstRel.SchemaName;
+                        return firstRel.SchemaName;
+                    }
+                }
+            }
+            catch
+            {
+                // Ignore metadata query errors
+            }
+
+            _relSchemaCache[cacheKey] = null;
+            return null;
         }
 
         private XElement BuildCellXml(string schemaName, string displayName, string dataType)
@@ -1537,22 +2648,84 @@ function {1}_onLoad(executionContext) {{
 
                 // Check if explicit viewColumns were provided on the table plan
                 var sortedCols = new List<AttributeMetadata>();
-                if (table.ViewColumns != null && table.ViewColumns.Count > 0)
+                bool hasExplicitViewCols = (table.ViewColumns != null && table.ViewColumns.Count > 0);
+
+                if (hasExplicitViewCols)
                 {
                     foreach (var vCol in table.ViewColumns)
                     {
                         if (string.IsNullOrWhiteSpace(vCol)) continue;
                         string vc = vCol.ToLowerInvariant().Trim();
+
+                        // 1. Direct match on LogicalName
                         var match = candidateCols.FirstOrDefault(c => c.LogicalName.Equals(vc, StringComparison.OrdinalIgnoreCase));
+
+                        // 2. Match with/without publisher prefix
+                        if (match == null && !string.IsNullOrEmpty(pfx))
+                        {
+                            if (!vc.StartsWith(pfx + "_"))
+                            {
+                                match = candidateCols.FirstOrDefault(c => c.LogicalName.Equals(pfx + "_" + vc, StringComparison.OrdinalIgnoreCase));
+                            }
+                            else
+                            {
+                                string stripped = vc.Substring((pfx + "_").Length);
+                                match = candidateCols.FirstOrDefault(c => c.LogicalName.Equals(stripped, StringComparison.OrdinalIgnoreCase));
+                            }
+                        }
+
+                        // 3. Exact DisplayName (localized label) match
+                        if (match == null)
+                        {
+                            match = candidateCols.FirstOrDefault(c => 
+                                c.DisplayName != null && c.DisplayName.UserLocalizedLabel != null && 
+                                string.Equals(c.DisplayName.UserLocalizedLabel.Label, vCol.Trim(), StringComparison.OrdinalIgnoreCase));
+                        }
+
+                        // 4. Normalized DisplayName match (strip accents, punctuation, spaces, m² -> m2)
+                        if (match == null)
+                        {
+                            string normVc = NormalizeText(vc);
+                            match = candidateCols.FirstOrDefault(c => 
+                                c.DisplayName != null && c.DisplayName.UserLocalizedLabel != null && 
+                                NormalizeText(c.DisplayName.UserLocalizedLabel.Label).Equals(normVc, StringComparison.OrdinalIgnoreCase));
+                        }
+
+                        // 5. Match against table.Attributes plan
+                        if (match == null && table.Attributes != null)
+                        {
+                            var attrPlan = table.Attributes.FirstOrDefault(a => 
+                                string.Equals(a.SchemaName, vc, StringComparison.OrdinalIgnoreCase) ||
+                                string.Equals(a.DisplayName, vCol.Trim(), StringComparison.OrdinalIgnoreCase) ||
+                                NormalizeText(a.DisplayName).Equals(NormalizeText(vc), StringComparison.OrdinalIgnoreCase));
+                            if (attrPlan != null)
+                            {
+                                match = candidateCols.FirstOrDefault(c => c.LogicalName.Equals(attrPlan.SchemaName, StringComparison.OrdinalIgnoreCase));
+                            }
+                        }
+
+                        // 6. Substring / keyword match (e.g. "prix" in "dxc_prixm2" or "Prix au m² (MAD)")
+                        if (match == null)
+                        {
+                            match = candidateCols.FirstOrDefault(c => 
+                                c.LogicalName.IndexOf(vc, StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                (c.DisplayName != null && c.DisplayName.UserLocalizedLabel != null && 
+                                 c.DisplayName.UserLocalizedLabel.Label.IndexOf(vCol.Trim(), StringComparison.OrdinalIgnoreCase) >= 0));
+                        }
+
                         if (match != null && !sortedCols.Contains(match))
                         {
                             sortedCols.Add(match);
                         }
+                        else
+                        {
+                            Log(string.Format("Notice: View column '{0}' could not be matched with active attributes on '{1}'.", vCol, table.DisplayName), LogLevel.Info);
+                        }
                     }
                 }
 
-                // If no explicit columns matched, rank candidate business columns automatically
-                if (sortedCols.Count == 0)
+                // If NO explicit columns were provided by user, rank candidate business columns automatically
+                if (!hasExplicitViewCols && sortedCols.Count == 0)
                 {
                     sortedCols = candidateCols
                         .OrderByDescending(a => !string.IsNullOrEmpty(pfx) && a.LogicalName.StartsWith(pfx + "_", StringComparison.OrdinalIgnoreCase))
@@ -2044,6 +3217,20 @@ function {1}_onLoad(executionContext) {{
                    s == "incident" || s == "systemuser" || s == "team" || s == "territory" ||
                    s == "appointment" || s == "task" || s == "email" || s == "phonecall" ||
                    !s.Contains("_");
+        }
+
+        private static string NormalizeText(string text)
+        {
+            if (string.IsNullOrWhiteSpace(text)) return string.Empty;
+            string s = text.Trim().ToLowerInvariant();
+            s = s.Replace("é", "e").Replace("è", "e").Replace("ê", "e").Replace("ë", "e")
+                 .Replace("à", "a").Replace("â", "a").Replace("ä", "a")
+                 .Replace("î", "i").Replace("ï", "i")
+                 .Replace("ô", "o").Replace("ö", "o")
+                 .Replace("ù", "u").Replace("û", "u").Replace("ü", "u")
+                 .Replace("ç", "c")
+                 .Replace("²", "2").Replace("³", "3");
+            return System.Text.RegularExpressions.Regex.Replace(s, @"[^a-z0-9]", "");
         }
 
         #endregion

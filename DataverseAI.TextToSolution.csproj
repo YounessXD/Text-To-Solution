@@ -75,6 +75,7 @@
     <Compile Include="AppCode\Models\SolutionManifest.cs" />
     <Compile Include="AppCode\Services\AiService.cs" />
     <Compile Include="AppCode\Services\DataverseDeploymentService.cs" />
+    <Compile Include="AppCode\Services\DataverseSolutionLoader.cs" />
     <Compile Include="Forms\CleanSolutionDialog.cs">
       <SubType>Form</SubType>
     </Compile>

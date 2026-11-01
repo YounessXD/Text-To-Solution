@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using Newtonsoft.Json;
 using DataverseAI.TextToSolution.AppCode.Models;
 
 namespace DataverseAI.TextToSolution.AppCode.Helpers
@@ -373,6 +374,316 @@ SCRIPT JSON SPECIFICATION:
                 userPrompt.Length > 20000 ? userPrompt.Substring(0, 20000) : userPrompt,
                 p,
                 relatedTables != null && relatedTables.Count > 0 ? string.Join(", ", relatedTables.Select(r => "\"" + r.SchemaName + "\"")) : "");
+        }
+
+        public static string GetSolutionCopilotPrompt(
+            string prefix,
+            SolutionPlan currentPlan,
+            TablePlan focusedTable,
+            List<TablePlan> relatedTables,
+            string userModificationPrompt)
+        {
+            string p = string.IsNullOrWhiteSpace(prefix) ? "ai" : prefix.Trim().ToLowerInvariant();
+            var sbContext = new System.Text.StringBuilder();
+
+            if (focusedTable != null)
+            {
+                sbContext.AppendLine("FOCUSED TABLE LIVE SCHEMA:");
+                sbContext.AppendLine(string.Format("Table: {0} ({1})", focusedTable.DisplayName, focusedTable.SchemaName));
+                sbContext.AppendLine(string.Format("Primary Attribute: {0} ({1})", focusedTable.PrimaryAttributeDisplayName, focusedTable.PrimaryAttributeName));
+                
+                sbContext.AppendLine("Attributes:");
+                if (focusedTable.Attributes != null)
+                {
+                    foreach (var a in focusedTable.Attributes)
+                    {
+                        string opts = (a.ChoiceOptions != null && a.ChoiceOptions.Count > 0) ? (" [" + string.Join(", ", a.ChoiceOptions) + "]") : "";
+                        sbContext.AppendLine(string.Format("  - {0} ({1}, {2}, Required: {3}){4}", a.DisplayName, a.SchemaName, a.DataType, a.IsRequired, opts));
+                    }
+                }
+
+                sbContext.AppendLine("Relationships:");
+                if (focusedTable.Relationships != null)
+                {
+                    foreach (var r in focusedTable.Relationships)
+                    {
+                        sbContext.AppendLine(string.Format("  - ManyToOne: {0} -> {1} (Lookup: {2})", focusedTable.SchemaName, r.ParentTable, r.LookupAttributeSchemaName));
+                    }
+                }
+
+                // List child tables and 1:N relationships available for subgrids
+                sbContext.AppendLine("\nAVAILABLE CHILD TABLES & RELATIONSHIPS FOR SUBGRIDS:");
+                var allTables = new List<TablePlan>();
+                if (currentPlan != null && currentPlan.Tables != null) allTables.AddRange(currentPlan.Tables);
+                if (relatedTables != null) allTables.AddRange(relatedTables);
+
+                string fSchema = focusedTable.SchemaName.ToLowerInvariant().Trim();
+                var seenChildRel = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                int childCount = 0;
+
+                foreach (var cand in allTables)
+                {
+                    if (cand == null || cand.Relationships == null) continue;
+                    foreach (var rel in cand.Relationships)
+                    {
+                        if (string.Equals(rel.ParentTable, fSchema, StringComparison.OrdinalIgnoreCase))
+                        {
+                            string relKey = cand.SchemaName + "::" + rel.RelationshipSchemaName;
+                            if (!seenChildRel.Contains(relKey))
+                            {
+                                seenChildRel.Add(relKey);
+                                childCount++;
+                                sbContext.AppendLine(string.Format("  - Child Table: {0} ({1})", cand.DisplayName, cand.SchemaName));
+                                sbContext.AppendLine(string.Format("    Subgrid 'targetEntity': \"{0}\"", cand.SchemaName));
+                                sbContext.AppendLine(string.Format("    Subgrid 'relationshipName': \"{0}\"", rel.RelationshipSchemaName));
+                            }
+                        }
+                    }
+                }
+
+                if (childCount == 0)
+                {
+                    sbContext.AppendLine("  (No direct child 1:N relationships defined yet. If creating a subgrid for a child entity, specify 'targetEntity' with that table's schema name.)");
+                }
+
+                // Ensure the form layout is fully populated with all tabs and sections
+                var fullLayout = focusedTable.EnsureDefaultFormLayout(relatedTables, p);
+
+                sbContext.AppendLine("\nCURRENT FULL FORM LAYOUT (JSON baseline to modify):");
+                sbContext.AppendLine(JsonConvert.SerializeObject(fullLayout, Formatting.Indented));
+
+                sbContext.AppendLine("\nFORM ATTRIBUTES PLACEMENT SUMMARY:");
+                var placedFields = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                if (fullLayout.Tabs != null)
+                {
+                    foreach (var tab in fullLayout.Tabs)
+                    {
+                        if (tab.Sections != null)
+                        {
+                            foreach (var sec in tab.Sections)
+                            {
+                                if (sec.Fields != null)
+                                {
+                                    foreach (var f in sec.Fields)
+                                    {
+                                        if (!string.IsNullOrWhiteSpace(f)) placedFields.Add(f.ToLowerInvariant().Trim());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if (focusedTable.Attributes != null)
+                {
+                    foreach (var a in focusedTable.Attributes)
+                    {
+                        bool placed = placedFields.Contains(a.SchemaName.ToLowerInvariant().Trim());
+                        sbContext.AppendLine(string.Format("  - {0} [{1}] ({2}) -> {3}", 
+                            a.DisplayName, a.SchemaName, a.DataType, placed ? "Placed on Form" : "NOT placed on form"));
+                    }
+                }
+
+                if (focusedTable.ClientScripts != null && focusedTable.ClientScripts.Count > 0)
+                {
+                    sbContext.AppendLine("Current Client Scripts & Handlers:");
+                    foreach (var cs in focusedTable.ClientScripts)
+                    {
+                        sbContext.AppendLine(string.Format("  Script: {0}", cs.ScriptName));
+                        if (cs.EventHandlers != null)
+                        {
+                            foreach (var h in cs.EventHandlers)
+                            {
+                                sbContext.AppendLine(string.Format("    Handler: {0} on {1} ({2})", h.FunctionName, h.EventType, h.FieldTarget));
+                            }
+                        }
+                        if (!string.IsNullOrWhiteSpace(cs.JavaScriptCode))
+                        {
+                            sbContext.AppendLine("  Current JavaScript Code:\n" + cs.JavaScriptCode);
+                        }
+                    }
+                }
+
+                sbContext.AppendLine("List View Columns (Active Public Grid Views):");
+                if (focusedTable.ViewColumns != null && focusedTable.ViewColumns.Count > 0)
+                {
+                    sbContext.AppendLine("  Current Columns: [" + string.Join(", ", focusedTable.ViewColumns) + "]");
+                }
+                else
+                {
+                    sbContext.AppendLine("  Current Columns: [Default primary name & business columns]");
+                }
+            }
+
+            if (relatedTables != null && relatedTables.Count > 0)
+            {
+                sbContext.AppendLine("\nRELATED TABLES CONTEXT (Parent / Child References):");
+                foreach (var rt in relatedTables)
+                {
+                    sbContext.AppendLine(string.Format("Table: {0} ({1})", rt.DisplayName, rt.SchemaName));
+                    if (rt.Attributes != null)
+                    {
+                        var keyAttrs = rt.Attributes.Take(10).Select(a => string.Format("{0} ({1})", a.SchemaName, a.DataType));
+                        sbContext.AppendLine("  Key Attributes: " + string.Join(", ", keyAttrs));
+                    }
+                }
+            }
+
+            return string.Format(
+@"You are the Dataverse AI Copilot, a Principal Solutions Architect performing Surgical Brownfield Modifications on an existing Microsoft Dataverse solution.
+The user wants to make modifications to a table (or the solution).
+
+SOLUTION METADATA:
+Publisher Prefix: {0}
+Solution Unique Name: {1}
+
+{2}
+
+USER MODIFICATION REQUEST:
+""{3}""
+
+CRITICAL SURGICAL ARCHITECTURAL RULES:
+1. DELTA ACTIONS ('action' property):
+   - 'Unchanged': Default for any existing component not touched by the user's request.
+   - 'Create': For ANY new table, attribute, relationship, subgrid, or client script requested.
+   - 'Update': For ANY existing component whose properties (label, requirement, choice options, form layout, view columns, or JavaScript functions) are modified.
+   - 'Delete': For ANY existing column, relationship, script, or table the user asked to remove.
+2. FORM LAYOUT SURGICAL MODIFICATION RULES ('formLayout'):
+   - ABSOLUTE PRESERVATION MANDATE:
+     * When the user asks to modify the form layout (e.g. 'reorganize form into 3 columns', 'add field X to section Y', 'move field A to tab B', 'create a new tab/section', 'add section between X and Y'):
+     * You have the 'CURRENT FULL FORM LAYOUT (JSON baseline to modify)' in the context above containing all existing tabs, sections, columns, fields, and subgrids.
+     * START DIRECTLY FROM THAT FULL LAYOUT! DO NOT create a form from scratch! DO NOT drop or omit existing tabs, sections, fields, or subgrids!
+     * Modify only the requested parts (e.g. inserting new section in requested position, changing section 'columns': 3, adding fields) while KEEPING ALL OTHER TABS, SECTIONS, AND FIELDS FULLY INTACT.
+     * Return sections in the EXACT order desired. Any new section (e.g. '123 test') MUST be placed at its intended position in the 'sections' array relative to neighboring sections!
+     * NEVER steal or relocate existing fields (especially primary name '{0}_name') out of their existing sections into a new section! If the user asks for 'a field and a subgrid' without naming an existing field, create a new attribute in 'attributes' (action: 'Create') instead of taking an existing field!
+     * All existing fields must remain on the form in their respective sections unless the user explicitly requested to remove or move that field.
+     * Return the complete updated 'formLayout' object with ALL tabs and ALL sections preserved.
+   - SUBGRIDS SPECIFICATION ('subgrids'):
+     * When the user asks for a subgrid (e.g. 'add a subgrid', 'sous-grille', 'table liée'):
+     * You MUST use the exact properties:
+       'name': unique subgrid control name (e.g. 'subgrid_{0}_childtable'),
+       'label': title displayed above subgrid (e.g. 'Dossiers d''implantation'),
+       'targetEntity': logical schema name of child table (from AVAILABLE CHILD TABLES above),
+       'relationshipName': exact relationship schema name connecting the two tables.
+     * NEVER leave 'targetEntity' empty or guess alternate property names like 'entity' or 'targetTable'!
+   - DELETING / REMOVING FORM ELEMENTS (Sections, Tabs, Subgrids, Fields):
+     * When the user explicitly requests to delete or remove a section, tab, or subgrid (e.g. 'delete the section and subgrid 123tesgo', 'remove section X', 'supprimer la sous-grille Y'):
+     * You MUST either:
+       1) Omit that section/subgrid/tab from the returned 'formLayout' object, OR
+       2) Include it with '""action"": ""Delete""'.
+     * When removing a subgrid from a section, set that section's '""subgrids"": []' (empty array).
+     * When removing a field from a section, simply omit that field from that section's 'fields' array.
+   - If the user's request is NOT about modifying the form layout (e.g. only modifying list view columns, adding a field, or updating client scripts), DO NOT alter or drop the form layout! Omit 'formLayout' or return the full unmodified layout so existing sections are never lost!
+3. JAVASCRIPT AUTOMATION ('clientScripts'):
+   - If writing or updating JavaScript, MERGE the new functions into the existing script.
+   - Ensure every event handler (onLoad, onChange, onSave) is declared as a plain top-level function with 'window.<functionName> = <functionName>;' right after it.
+   - For field calculations or validations, write dedicated 'onChange' handlers with control.setNotification / clearNotification.
+4. LIST VIEW COLUMNS ('viewColumns') VS. RECORD FORM ('formLayout'):
+   - CRITICAL DISTINCTION:
+     * 'viewColumns' is the Table's LIST VIEW / GRID OF RECORDS (Vues publiques / Affichage des colonnes / 'Parcs Industriels actifs').
+     * 'formLayout' is the Table's RECORD FORM (Formulaire de saisie / Edit page with tabs and sections).
+   - When the user asks to modify the 'list view', 'view', 'vue', 'vue de liste', 'liste des enregistrements', 'grid columns', or 'only keep column X in the list view' (e.g. ""update the entity not formule but the list view that show us the record i want u to only keep the 'prix au m (mad)' clauam""):
+     * YOU MUST specify 'viewColumns' on the table with an array containing the column schema names to show in the list view (e.g. 'viewColumns': ['{0}_name', '{0}_prixm2']).
+     * DO NOT modify or strip 'formLayout' unless the user specifically asked to alter the form! Keep 'formLayout' untouched or unchanged!
+5. RETURN FORMAT:
+   Return ONLY a single valid JSON object matching the specification below. NO markdown code fences, NO conversational text.
+
+JSON SPECIFICATION:
+{{
+  ""summary"": ""Explanation of delta modifications applied"",
+  ""tables"": [
+    {{
+      ""schemaName"": ""{4}"",
+      ""displayName"": ""Table Display Name"",
+      ""action"": ""Update"",
+      ""attributes"": [
+        {{
+          ""schemaName"": ""{0}_newfield"",
+          ""displayName"": ""New Field Label"",
+          ""dataType"": ""Money"",
+          ""isRequired"": false,
+          ""action"": ""Create""
+        }},
+        {{
+          ""schemaName"": ""{0}_removedfield"",
+          ""action"": ""Delete""
+        }}
+      ],
+      ""relationships"": [
+        {{
+          ""relationshipType"": ""ManyToOne"",
+          ""parentTable"": ""parent_table"",
+          ""childTable"": ""{4}"",
+          ""lookupAttributeSchemaName"": ""{0}_parentid"",
+          ""lookupAttributeDisplayName"": ""Parent Record"",
+          ""action"": ""Create""
+        }}
+      ],
+      ""viewColumns"": [
+        ""{0}_name"",
+        ""{0}_prixm2""
+      ],
+      ""formLayout"": {{
+        ""tabs"": [
+          {{
+            ""name"": ""tab_general"",
+            ""displayName"": ""Général"",
+            ""sections"": [
+              {{
+                ""name"": ""sec_summary"",
+                ""displayName"": ""Synthèse & Identification"",
+                ""columns"": 2,
+                ""fields"": [""{0}_name"", ""{0}_code""],
+                ""subgrids"": []
+              }},
+              {{
+                ""name"": ""sec_subgrid_example"",
+                ""displayName"": ""Dossiers Associés"",
+                ""columns"": 1,
+                ""fields"": [],
+                ""subgrids"": [
+                  {{
+                    ""name"": ""subgrid_child"",
+                    ""label"": ""Dossiers d'implantation"",
+                    ""targetEntity"": ""{0}_childtable"",
+                    ""relationshipName"": ""{4}_{0}_childtable_{4}id""
+                  }}
+                ]
+              }},
+              {{
+                ""name"": ""sec_details"",
+                ""displayName"": ""Données & Paramètres"",
+                ""columns"": 3,
+                ""fields"": [""{0}_superficie"", ""{0}_prixm2""],
+                ""subgrids"": []
+              }}
+            ]
+          }}
+        ]
+      }},
+      ""clientScripts"": [
+        {{
+          ""scriptName"": ""{0}_{4}_scripts.js"",
+          ""displayName"": ""Table Client Script"",
+          ""action"": ""Update"",
+          ""eventHandlers"": [
+            {{
+              ""eventType"": ""onChange"",
+              ""functionName"": ""{4}_onFieldChange"",
+              ""fieldTarget"": ""{0}_newfield"",
+              ""passExecutionContext"": true
+            }}
+          ],
+          ""javaScriptCode"": ""/* Complete updated JS code */""
+        }}
+      ]
+    }}
+  ]
+}}",
+                p,
+                currentPlan != null && currentPlan.Solution != null ? currentPlan.Solution.UniqueName : "CustomSolution",
+                sbContext.ToString(),
+                userModificationPrompt,
+                focusedTable != null ? focusedTable.SchemaName : (p + "_table"));
         }
     }
 }

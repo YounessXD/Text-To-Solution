@@ -558,5 +558,85 @@ window.{1}_onLoad = {1}_onLoad;
         }
 
         #endregion
+
+        #region AI Copilot Live Solution Modification
+
+        public async Task<SolutionPlan> ModifySolutionPlanWithAiAsync(
+            SolutionPlan currentPlan,
+            TablePlan focusedTable,
+            string userModificationPrompt,
+            PluginSettings settings,
+            Action<string> progressCallback = null)
+        {
+            if (currentPlan == null) throw new ArgumentNullException("currentPlan");
+            if (string.IsNullOrWhiteSpace(userModificationPrompt)) throw new ArgumentNullException("userModificationPrompt");
+
+            if (string.Equals(settings.AiProvider, "Claude", StringComparison.OrdinalIgnoreCase))
+            {
+                if (string.IsNullOrWhiteSpace(settings.ClaudeApiKey))
+                    throw new InvalidOperationException("Claude API Key is not set. Please open Settings and enter your Anthropic API key.");
+            }
+            else
+            {
+                if (string.IsNullOrWhiteSpace(settings.GeminiApiKey))
+                    throw new InvalidOperationException("Gemini API Key is not set. Please open Settings and enter your Google AI Studio API key.");
+            }
+
+            if (progressCallback != null)
+            {
+                string scopeDesc = focusedTable != null ? ("table '" + focusedTable.DisplayName + "'") : "the entire solution";
+                progressCallback(string.Format("AI Copilot: Analyzing request and formulating surgical delta for {0}...", scopeDesc));
+            }
+
+            // Determine related tables for context if focused on a table
+            var relatedTables = new System.Collections.Generic.List<TablePlan>();
+            if (focusedTable != null && currentPlan.Tables != null)
+            {
+                var relNames = new System.Collections.Generic.HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                if (focusedTable.Relationships != null)
+                {
+                    foreach (var r in focusedTable.Relationships)
+                    {
+                        if (!string.IsNullOrWhiteSpace(r.ParentTable)) relNames.Add(r.ParentTable);
+                    }
+                }
+                foreach (var t in currentPlan.Tables)
+                {
+                    if (t.Relationships != null && t.Relationships.Any(r => string.Equals(r.ParentTable, focusedTable.SchemaName, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        relNames.Add(t.SchemaName);
+                    }
+                }
+
+                relatedTables = currentPlan.Tables.Where(t => 
+                    !string.Equals(t.SchemaName, focusedTable.SchemaName, StringComparison.OrdinalIgnoreCase) && 
+                    relNames.Contains(t.SchemaName)).Take(4).ToList();
+            }
+
+            string prefix = !string.IsNullOrWhiteSpace(currentPlan.Solution.PublisherPrefix) 
+                ? currentPlan.Solution.PublisherPrefix.Trim() 
+                : (string.IsNullOrWhiteSpace(settings.DefaultPublisherPrefix) ? "ai" : settings.DefaultPublisherPrefix.Trim());
+
+            string prompt = PromptTemplates.GetSolutionCopilotPrompt(prefix, currentPlan, focusedTable, relatedTables, userModificationPrompt);
+
+            string rawResponse = null;
+            if (string.Equals(settings.AiProvider, "Claude", StringComparison.OrdinalIgnoreCase))
+            {
+                rawResponse = await CallClaudeRawAsync(prompt, "You are an expert Microsoft Dataverse solutions architect. Output ONLY valid JSON conforming to the delta specification.", settings);
+            }
+            else
+            {
+                rawResponse = await CallGeminiRawAsync(prompt, settings);
+            }
+
+            if (progressCallback != null)
+            {
+                progressCallback("AI Copilot: Applying delta modifications to in-memory schema...");
+            }
+
+            return SchemaJsonParser.ApplyCopilotDelta(rawResponse, currentPlan);
+        }
+
+        #endregion
     }
 }
