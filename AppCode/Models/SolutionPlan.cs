@@ -213,6 +213,78 @@ namespace DataverseAI.TextToSolution.AppCode.Models
         public string Action { get; set; }
     }
 
+    public class FormOperation
+    {
+        public FormOperation()
+        {
+            Op = string.Empty;
+            Tab = string.Empty;
+            Section = string.Empty;
+            DisplayName = string.Empty;
+            AfterSection = string.Empty;
+            Columns = 1;
+            Field = string.Empty;
+            AfterField = string.Empty;
+            BeforeField = string.Empty;
+            Index = null;
+        }
+
+        [JsonProperty("op")]
+        public string Op { get; set; } // "add_section", "delete_section", "update_section", "add_field", "remove_field", "move_field", "add_subgrid", "delete_subgrid"
+
+        [JsonProperty("tab")]
+        public string Tab { get; set; }
+
+        [JsonProperty("section")]
+        public string Section { get; set; }
+
+        [JsonProperty("displayName")]
+        public string DisplayName { get; set; }
+
+        [JsonProperty("afterSection")]
+        public string AfterSection { get; set; }
+
+        [JsonProperty("columns")]
+        public int Columns { get; set; }
+
+        [JsonProperty("field")]
+        public string Field { get; set; }
+
+        [JsonProperty("afterField")]
+        public string AfterField { get; set; }
+
+        [JsonProperty("beforeField")]
+        public string BeforeField { get; set; }
+
+        [JsonProperty("index")]
+        public int? Index { get; set; }
+
+        [JsonProperty("subgrid")]
+        public SubgridPlan Subgrid { get; set; }
+
+        [JsonIgnore]
+        public string SubgridName { get; set; }
+    }
+
+    public class ScriptPatch
+    {
+        public ScriptPatch()
+        {
+            Action = string.Empty;
+            FunctionName = string.Empty;
+            NewCode = string.Empty;
+        }
+
+        [JsonProperty("action")]
+        public string Action { get; set; } // "update_function", "append_function", "delete_function"
+
+        [JsonProperty("functionName")]
+        public string FunctionName { get; set; }
+
+        [JsonProperty("newCode")]
+        public string NewCode { get; set; }
+    }
+
     public class TablePlan
     {
         public TablePlan()
@@ -228,6 +300,8 @@ namespace DataverseAI.TextToSolution.AppCode.Models
             ClientScripts = new List<ClientScriptPlan>();
             ViewColumns = new List<string>();
             FormLayout = new FormLayoutPlan();
+            FormOperations = new List<FormOperation>();
+            ScriptPatches = new List<ScriptPatch>();
             Action = ComponentAction.Create;
             IsSelected = true;
         }
@@ -243,6 +317,9 @@ namespace DataverseAI.TextToSolution.AppCode.Models
         public List<ClientScriptPlan> ClientScripts { get; set; }
         public List<string> ViewColumns { get; set; }
         public FormLayoutPlan FormLayout { get; set; }
+        public string BaselineFormXml { get; set; }
+        public List<FormOperation> FormOperations { get; set; }
+        public List<ScriptPatch> ScriptPatches { get; set; }
         public ComponentAction Action { get; set; }
         public bool IsSelected { get; set; }
 
@@ -517,6 +594,8 @@ namespace DataverseAI.TextToSolution.AppCode.Models
             TargetTable = string.Empty;
             EventHandlers = new List<ScriptEventHandlerPlan>();
             JavaScriptCode = string.Empty;
+            BaselineJavaScriptCode = string.Empty;
+            ScriptPatches = new List<ScriptPatch>();
             RelatedTables = new List<string>();
             Action = ComponentAction.Create;
         }
@@ -527,6 +606,8 @@ namespace DataverseAI.TextToSolution.AppCode.Models
         public string TargetTable { get; set; }
         public List<ScriptEventHandlerPlan> EventHandlers { get; set; }
         public string JavaScriptCode { get; set; }
+        public string BaselineJavaScriptCode { get; set; }
+        public List<ScriptPatch> ScriptPatches { get; set; }
         public List<string> RelatedTables { get; set; }
         public ComponentAction Action { get; set; }
     }

@@ -413,7 +413,7 @@ window.{1}_onLoad = {1}_onLoad;
                     throw new ArgumentException("Gemini API Key cannot be empty.");
                 }
 
-                string response = await CallGeminiRawAsync("Say 'Connection OK' and nothing else.", settings);
+                string response = await CallGeminiRawAsync("Say 'Connection OK' and nothing else.", settings, 0.0, "LOW");
                 return response.Trim();
             }
         }
@@ -434,10 +434,34 @@ window.{1}_onLoad = {1}_onLoad;
             return SchemaJsonParser.Parse(rawResponse);
         }
 
-        private async Task<string> CallGeminiRawAsync(string prompt, PluginSettings settings)
+        private async Task<string> CallGeminiRawAsync(string prompt, PluginSettings settings, double temperature = 0.2, string thinkingLevel = null)
         {
             string model = string.IsNullOrWhiteSpace(settings.GeminiModel) ? "gemini-3.5-flash-lite" : settings.GeminiModel.Trim();
             string url = string.Format("https://generativelanguage.googleapis.com/v1beta/models/{0}:generateContent?key={1}", model, settings.GeminiApiKey.Trim());
+
+            string effectiveThinking = thinkingLevel ?? settings.GeminiThinkingLevel ?? "HIGH";
+
+            object generationConfigObj;
+            if (!string.IsNullOrWhiteSpace(effectiveThinking) && !string.Equals(effectiveThinking, "OFF", StringComparison.OrdinalIgnoreCase))
+            {
+                generationConfigObj = new
+                {
+                    temperature = temperature,
+                    maxOutputTokens = 8192,
+                    thinkingConfig = new
+                    {
+                        thinkingLevel = effectiveThinking.ToUpperInvariant()
+                    }
+                };
+            }
+            else
+            {
+                generationConfigObj = new
+                {
+                    temperature = temperature,
+                    maxOutputTokens = 8192
+                };
+            }
 
             var payload = new
             {
@@ -452,11 +476,7 @@ window.{1}_onLoad = {1}_onLoad;
                         }
                     }
                 },
-                generationConfig = new
-                {
-                    temperature = 0.2,
-                    maxOutputTokens = 8192
-                }
+                generationConfig = generationConfigObj
             };
 
             string jsonPayload = JsonConvert.SerializeObject(payload);
@@ -511,25 +531,47 @@ window.{1}_onLoad = {1}_onLoad;
             return SchemaJsonParser.Parse(rawResponse);
         }
 
-        private async Task<string> CallClaudeRawAsync(string userPrompt, string systemPrompt, PluginSettings settings)
+        private async Task<string> CallClaudeRawAsync(string userPrompt, string systemPrompt, PluginSettings settings, double? temperature = null)
         {
             string model = string.IsNullOrWhiteSpace(settings.ClaudeModel) ? "claude-3-5-sonnet-20241022" : settings.ClaudeModel.Trim();
             string url = "https://api.anthropic.com/v1/messages";
 
-            var payload = new
+            object payload;
+            if (temperature.HasValue)
             {
-                model = model,
-                max_tokens = 8192,
-                system = systemPrompt,
-                messages = new[]
+                payload = new
                 {
-                    new
+                    model = model,
+                    max_tokens = 8192,
+                    temperature = temperature.Value,
+                    system = systemPrompt,
+                    messages = new[]
                     {
-                        role = "user",
-                        content = userPrompt
+                        new
+                        {
+                            role = "user",
+                            content = userPrompt
+                        }
                     }
-                }
-            };
+                };
+            }
+            else
+            {
+                payload = new
+                {
+                    model = model,
+                    max_tokens = 8192,
+                    system = systemPrompt,
+                    messages = new[]
+                    {
+                        new
+                        {
+                            role = "user",
+                            content = userPrompt
+                        }
+                    }
+                };
+            }
 
             string jsonPayload = JsonConvert.SerializeObject(payload);
             using (var request = new HttpRequestMessage(HttpMethod.Post, url))
@@ -582,6 +624,50 @@ window.{1}_onLoad = {1}_onLoad;
                     throw new InvalidOperationException("Gemini API Key is not set. Please open Settings and enter your Google AI Studio API key.");
             }
 
+            // Resolve target table from userModificationPrompt if user explicitly named a table
+            if (currentPlan != null && currentPlan.Tables != null && !string.IsNullOrWhiteSpace(userModificationPrompt))
+            {
+                string promptLower = userModificationPrompt.ToLowerInvariant();
+                TablePlan bestMatch = null;
+                int bestScore = 0;
+
+                foreach (var tbl in currentPlan.Tables)
+                {
+                    if (tbl == null) continue;
+                    string sName = (tbl.SchemaName ?? "").ToLowerInvariant().Trim();
+                    string dName = (tbl.DisplayName ?? "").ToLowerInvariant().Trim();
+                    string pName = (tbl.PluralName ?? "").ToLowerInvariant().Trim();
+
+                    if (!string.IsNullOrEmpty(sName) && promptLower.Contains(sName))
+                    {
+                        int score = sName.Length + 50;
+                        if (score > bestScore) { bestScore = score; bestMatch = tbl; }
+                    }
+                    if (!string.IsNullOrEmpty(dName) && promptLower.Contains(dName))
+                    {
+                        int score = dName.Length + 40;
+                        if (score > bestScore) { bestScore = score; bestMatch = tbl; }
+                    }
+                    if (!string.IsNullOrEmpty(pName) && promptLower.Contains(pName))
+                    {
+                        int score = pName.Length + 30;
+                        if (score > bestScore) { bestScore = score; bestMatch = tbl; }
+                    }
+
+                    string cleanSchema = sName.Contains("_") ? sName.Substring(sName.IndexOf('_') + 1) : sName;
+                    if (!string.IsNullOrEmpty(cleanSchema) && cleanSchema.Length >= 4 && promptLower.Contains(cleanSchema))
+                    {
+                        int score = cleanSchema.Length + 20;
+                        if (score > bestScore) { bestScore = score; bestMatch = tbl; }
+                    }
+                }
+
+                if (bestMatch != null)
+                {
+                    focusedTable = bestMatch;
+                }
+            }
+
             if (progressCallback != null)
             {
                 string scopeDesc = focusedTable != null ? ("table '" + focusedTable.DisplayName + "'") : "the entire solution";
@@ -622,11 +708,11 @@ window.{1}_onLoad = {1}_onLoad;
             string rawResponse = null;
             if (string.Equals(settings.AiProvider, "Claude", StringComparison.OrdinalIgnoreCase))
             {
-                rawResponse = await CallClaudeRawAsync(prompt, "You are an expert Microsoft Dataverse solutions architect. Output ONLY valid JSON conforming to the delta specification.", settings);
+                rawResponse = await CallClaudeRawAsync(prompt, "You are an expert Microsoft Dataverse solutions architect. Output ONLY valid JSON conforming to the delta specification.", settings, 0.0);
             }
             else
             {
-                rawResponse = await CallGeminiRawAsync(prompt, settings);
+                rawResponse = await CallGeminiRawAsync(prompt, settings, 0.0);
             }
 
             if (progressCallback != null)

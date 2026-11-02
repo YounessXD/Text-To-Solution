@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 
 namespace DataverseAI.TextToSolution.AppCode.Models
 {
@@ -9,6 +9,7 @@ namespace DataverseAI.TextToSolution.AppCode.Models
             AiProvider = "Gemini";
             GeminiApiKey = string.Empty;
             GeminiModel = "gemini-3.5-flash-lite";
+            GeminiThinkingLevel = "HIGH";
 
             ClaudeApiKey = string.Empty;
             ClaudeModel = "claude-3-5-sonnet-20241022";
@@ -23,6 +24,7 @@ namespace DataverseAI.TextToSolution.AppCode.Models
         // Gemini settings
         public string GeminiApiKey { get; set; }
         public string GeminiModel { get; set; }
+        public string GeminiThinkingLevel { get; set; }
 
         // Claude settings
         public string ClaudeApiKey { get; set; }

@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Drawing;
 using System.Windows.Forms;
 using DataverseAI.TextToSolution.AppCode.Models;
@@ -11,6 +11,7 @@ namespace DataverseAI.TextToSolution.Forms
         private ComboBox _cboProvider;
         private TextBox _txtGeminiKey;
         private ComboBox _cboGeminiModel;
+        private ComboBox _cboGeminiThinking;
         private CheckBox _chkShowGeminiKey;
 
         private TextBox _txtClaudeKey;
@@ -35,7 +36,7 @@ namespace DataverseAI.TextToSolution.Forms
         private void InitializeComponent()
         {
             this.Text = "AI Solution Architect — Configuration";
-            this.Size = new Size(540, 520);
+            this.Size = new Size(540, 560);
             this.StartPosition = FormStartPosition.CenterParent;
             this.FormBorderStyle = FormBorderStyle.FixedDialog;
             this.MaximizeBox = false;
@@ -52,12 +53,12 @@ namespace DataverseAI.TextToSolution.Forms
                 AutoScroll = true
             };
 
-            // 1. AI Provider Selection
+            // 1. Provider Selection Group
             var pnlProvider = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, Margin = new Padding(0, 0, 0, 10) };
-            var lblProvider = new Label { Text = "Active AI Provider:", AutoSize = true, Font = new Font("Segoe UI", 9.5F, FontStyle.Bold), Padding = new Padding(0, 4, 10, 0) };
-            _cboProvider = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 200, Font = new Font("Segoe UI", 9.5F) };
+            var lblProvider = new Label { Text = "Preferred AI Engine:", AutoSize = true, Padding = new Padding(0, 6, 10, 0), Font = new Font("Segoe UI", 9.5F, FontStyle.Bold) };
+            _cboProvider = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 180 };
             _cboProvider.Items.AddRange(new object[] { "Google Gemini", "Anthropic Claude" });
-            _cboProvider.SelectedIndexChanged += (s, e) => UpdateProviderVisibility();
+            _cboProvider.SelectedIndex = 0;
             pnlProvider.Controls.AddRange(new Control[] { lblProvider, _cboProvider });
             mainPanel.Controls.Add(pnlProvider);
 
@@ -81,14 +82,20 @@ namespace DataverseAI.TextToSolution.Forms
             _cboGeminiModel.Text = "gemini-3.5-flash-lite";
             layoutGemini.Controls.Add(_cboGeminiModel, 1, 2);
 
+            layoutGemini.Controls.Add(new Label { Text = "Thinking Level:", AutoSize = true, Anchor = AnchorStyles.Left }, 0, 3);
+            _cboGeminiThinking = new ComboBox { Dock = DockStyle.Fill, DropDownStyle = ComboBoxStyle.DropDownList };
+            _cboGeminiThinking.Items.AddRange(new object[] { "HIGH", "MEDIUM", "LOW", "OFF" });
+            _cboGeminiThinking.Text = "HIGH";
+            layoutGemini.Controls.Add(_cboGeminiThinking, 1, 3);
+
             var lblGeminiHint = new Label
             {
-                Text = "Note: Uses your preferred exact model 'gemini-3.5-flash-lite'.\nGet free key at: https://aistudio.google.com",
+                Text = "Note: Uses your preferred exact model 'gemini-3.5-flash-lite'.\nThinking level controls reasoning depth (HIGH = best reasoning, LOW = fast, OFF = standard).\nGet free key at: https://aistudio.google.com",
                 ForeColor = Color.DimGray,
                 AutoSize = true,
                 Margin = new Padding(0, 6, 0, 4)
             };
-            layoutGemini.Controls.Add(lblGeminiHint, 1, 3);
+            layoutGemini.Controls.Add(lblGeminiHint, 1, 4);
             grpGemini.Controls.Add(layoutGemini);
             mainPanel.Controls.Add(grpGemini);
 
@@ -159,6 +166,7 @@ namespace DataverseAI.TextToSolution.Forms
             _cboProvider.SelectedIndex = string.Equals(CurrentSettings.AiProvider, "Claude", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
             _txtGeminiKey.Text = CurrentSettings.GeminiApiKey ?? string.Empty;
             _cboGeminiModel.Text = string.IsNullOrWhiteSpace(CurrentSettings.GeminiModel) ? "gemini-3.5-flash-lite" : CurrentSettings.GeminiModel;
+            _cboGeminiThinking.Text = string.IsNullOrWhiteSpace(CurrentSettings.GeminiThinkingLevel) ? "HIGH" : CurrentSettings.GeminiThinkingLevel;
 
             _txtClaudeKey.Text = CurrentSettings.ClaudeApiKey ?? string.Empty;
             _cboClaudeModel.Text = string.IsNullOrWhiteSpace(CurrentSettings.ClaudeModel) ? "claude-3-5-sonnet-20241022" : CurrentSettings.ClaudeModel;
@@ -183,6 +191,7 @@ namespace DataverseAI.TextToSolution.Forms
                 AiProvider = _cboProvider.SelectedIndex == 1 ? "Claude" : "Gemini",
                 GeminiApiKey = _txtGeminiKey.Text.Trim(),
                 GeminiModel = _cboGeminiModel.Text.Trim(),
+                GeminiThinkingLevel = _cboGeminiThinking.Text.Trim(),
                 ClaudeApiKey = _txtClaudeKey.Text.Trim(),
                 ClaudeModel = _cboClaudeModel.Text.Trim()
             };
@@ -212,6 +221,7 @@ namespace DataverseAI.TextToSolution.Forms
             CurrentSettings.AiProvider = _cboProvider.SelectedIndex == 1 ? "Claude" : "Gemini";
             CurrentSettings.GeminiApiKey = _txtGeminiKey.Text.Trim();
             CurrentSettings.GeminiModel = string.IsNullOrWhiteSpace(_cboGeminiModel.Text) ? "gemini-3.5-flash-lite" : _cboGeminiModel.Text.Trim();
+            CurrentSettings.GeminiThinkingLevel = string.IsNullOrWhiteSpace(_cboGeminiThinking.Text) ? "HIGH" : _cboGeminiThinking.Text.Trim();
 
             CurrentSettings.ClaudeApiKey = _txtClaudeKey.Text.Trim();
             CurrentSettings.ClaudeModel = string.IsNullOrWhiteSpace(_cboClaudeModel.Text) ? "claude-3-5-sonnet-20241022" : _cboClaudeModel.Text.Trim();

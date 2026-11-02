@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Linq;
 using Newtonsoft.Json;
@@ -386,6 +386,61 @@ SCRIPT JSON SPECIFICATION:
             string p = string.IsNullOrWhiteSpace(prefix) ? "ai" : prefix.Trim().ToLowerInvariant();
             var sbContext = new System.Text.StringBuilder();
 
+            // 1. Resolve target table from user prompt if user explicitly named a table
+            if (currentPlan != null && currentPlan.Tables != null && !string.IsNullOrWhiteSpace(userModificationPrompt))
+            {
+                string promptLower = userModificationPrompt.ToLowerInvariant();
+                TablePlan bestMatch = null;
+                int bestScore = 0;
+
+                foreach (var tbl in currentPlan.Tables)
+                {
+                    if (tbl == null) continue;
+                    string sName = (tbl.SchemaName ?? "").ToLowerInvariant().Trim();
+                    string dName = (tbl.DisplayName ?? "").ToLowerInvariant().Trim();
+                    string pName = (tbl.PluralName ?? "").ToLowerInvariant().Trim();
+
+                    if (!string.IsNullOrEmpty(sName) && promptLower.Contains(sName))
+                    {
+                        int score = sName.Length + 50;
+                        if (score > bestScore) { bestScore = score; bestMatch = tbl; }
+                    }
+                    if (!string.IsNullOrEmpty(dName) && promptLower.Contains(dName))
+                    {
+                        int score = dName.Length + 40;
+                        if (score > bestScore) { bestScore = score; bestMatch = tbl; }
+                    }
+                    if (!string.IsNullOrEmpty(pName) && promptLower.Contains(pName))
+                    {
+                        int score = pName.Length + 30;
+                        if (score > bestScore) { bestScore = score; bestMatch = tbl; }
+                    }
+
+                    string cleanSchema = sName.Contains("_") ? sName.Substring(sName.IndexOf('_') + 1) : sName;
+                    if (!string.IsNullOrEmpty(cleanSchema) && cleanSchema.Length >= 4 && promptLower.Contains(cleanSchema))
+                    {
+                        int score = cleanSchema.Length + 20;
+                        if (score > bestScore) { bestScore = score; bestMatch = tbl; }
+                    }
+                }
+
+                if (bestMatch != null)
+                {
+                    focusedTable = bestMatch;
+                }
+            }
+
+            // 2. Output ALL solution tables summary so AI knows all entities in solution
+            if (currentPlan != null && currentPlan.Tables != null && currentPlan.Tables.Count > 0)
+            {
+                sbContext.AppendLine("ALL SOLUTION TABLES IN PLAN:");
+                foreach (var t in currentPlan.Tables)
+                {
+                    sbContext.AppendLine(string.Format("  - Table: \"{0}\" (Schema: {1})", t.DisplayName, t.SchemaName));
+                }
+                sbContext.AppendLine();
+            }
+
             if (focusedTable != null)
             {
                 sbContext.AppendLine("FOCUSED TABLE LIVE SCHEMA:");
@@ -446,11 +501,55 @@ SCRIPT JSON SPECIFICATION:
                     sbContext.AppendLine("  (No direct child 1:N relationships defined yet. If creating a subgrid for a child entity, specify 'targetEntity' with that table's schema name.)");
                 }
 
-                // Ensure the form layout is fully populated with all tabs and sections
+                // Ensure default layout for structure reference
                 var fullLayout = focusedTable.EnsureDefaultFormLayout(relatedTables, p);
 
-                sbContext.AppendLine("\nCURRENT FULL FORM LAYOUT (JSON baseline to modify):");
-                sbContext.AppendLine(JsonConvert.SerializeObject(fullLayout, Formatting.Indented));
+                sbContext.AppendLine("\nCURRENT LIVE FORM STRUCTURE (Tabs & Sections):");
+                if (fullLayout.Tabs != null)
+                {
+                    foreach (var tab in fullLayout.Tabs)
+                    {
+                        sbContext.AppendLine(string.Format("Tab: \"{0}\" ({1})", tab.DisplayName, tab.Name));
+                        if (tab.Sections != null)
+                        {
+                            foreach (var sec in tab.Sections)
+                            {
+                                sbContext.AppendLine(string.Format("  Section: \"{0}\" ({1}) [Columns: {2}]", sec.DisplayName, sec.Name, sec.Columns));
+                                if (sec.Fields != null && sec.Fields.Count > 0)
+                                {
+                                    sbContext.AppendLine("    Fields (in current order):");
+                                    for (int fi = 0; fi < sec.Fields.Count; fi++)
+                                    {
+                                        string fName = sec.Fields[fi];
+                                        string fDisplay = fName;
+                                        if (focusedTable.Attributes != null)
+                                        {
+                                            var matchAttr = focusedTable.Attributes.FirstOrDefault(a => string.Equals(a.SchemaName, fName, StringComparison.OrdinalIgnoreCase));
+                                            if (matchAttr != null && !string.IsNullOrWhiteSpace(matchAttr.DisplayName))
+                                            {
+                                                fDisplay = matchAttr.DisplayName;
+                                            }
+                                        }
+                                        sbContext.AppendLine(string.Format("      {0}. {1}  ({2})", fi + 1, fName, fDisplay));
+                                    }
+                                }
+                                else
+                                {
+                                    sbContext.AppendLine("    Fields: (empty section)");
+                                }
+
+                                if (sec.Subgrids != null && sec.Subgrids.Count > 0)
+                                {
+                                    foreach (var sg in sec.Subgrids)
+                                    {
+                                        sbContext.AppendLine(string.Format("    Subgrid: name=\"{0}\", label=\"{1}\", targetEntity=\"{2}\", relationshipName=\"{3}\"",
+                                            sg.Name, sg.Label, sg.TargetEntity, sg.RelationshipName));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
 
                 sbContext.AppendLine("\nFORM ATTRIBUTES PLACEMENT SUMMARY:");
                 var placedFields = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -485,20 +584,20 @@ SCRIPT JSON SPECIFICATION:
 
                 if (focusedTable.ClientScripts != null && focusedTable.ClientScripts.Count > 0)
                 {
-                    sbContext.AppendLine("Current Client Scripts & Handlers:");
+                    sbContext.AppendLine("\nCURRENT LIVE CLIENT SCRIPTS & FUNCTIONS:");
                     foreach (var cs in focusedTable.ClientScripts)
                     {
-                        sbContext.AppendLine(string.Format("  Script: {0}", cs.ScriptName));
+                        sbContext.AppendLine(string.Format("Script: {0}", cs.ScriptName));
                         if (cs.EventHandlers != null)
                         {
                             foreach (var h in cs.EventHandlers)
                             {
-                                sbContext.AppendLine(string.Format("    Handler: {0} on {1} ({2})", h.FunctionName, h.EventType, h.FieldTarget));
+                                sbContext.AppendLine(string.Format("  Handler: {0} on {1} ({2})", h.FunctionName, h.EventType, h.FieldTarget));
                             }
                         }
                         if (!string.IsNullOrWhiteSpace(cs.JavaScriptCode))
                         {
-                            sbContext.AppendLine("  Current JavaScript Code:\n" + cs.JavaScriptCode);
+                            sbContext.AppendLine("Current JavaScript Code Reference:\n" + cs.JavaScriptCode);
                         }
                     }
                 }
@@ -541,55 +640,61 @@ Solution Unique Name: {1}
 USER MODIFICATION REQUEST:
 ""{3}""
 
-CRITICAL SURGICAL ARCHITECTURAL RULES:
-1. DELTA ACTIONS ('action' property):
-   - 'Unchanged': Default for any existing component not touched by the user's request.
-   - 'Create': For ANY new table, attribute, relationship, subgrid, or client script requested.
-   - 'Update': For ANY existing component whose properties (label, requirement, choice options, form layout, view columns, or JavaScript functions) are modified.
-   - 'Delete': For ANY existing column, relationship, script, or table the user asked to remove.
-2. FORM LAYOUT SURGICAL MODIFICATION RULES ('formLayout'):
-   - ABSOLUTE PRESERVATION MANDATE:
-     * When the user asks to modify the form layout (e.g. 'reorganize form into 3 columns', 'add field X to section Y', 'move field A to tab B', 'create a new tab/section', 'add section between X and Y'):
-     * You have the 'CURRENT FULL FORM LAYOUT (JSON baseline to modify)' in the context above containing all existing tabs, sections, columns, fields, and subgrids.
-     * START DIRECTLY FROM THAT FULL LAYOUT! DO NOT create a form from scratch! DO NOT drop or omit existing tabs, sections, fields, or subgrids!
-     * Modify only the requested parts (e.g. inserting new section in requested position, changing section 'columns': 3, adding fields) while KEEPING ALL OTHER TABS, SECTIONS, AND FIELDS FULLY INTACT.
-     * Return sections in the EXACT order desired. Any new section (e.g. '123 test') MUST be placed at its intended position in the 'sections' array relative to neighboring sections!
-     * NEVER steal or relocate existing fields (especially primary name '{0}_name') out of their existing sections into a new section! If the user asks for 'a field and a subgrid' without naming an existing field, create a new attribute in 'attributes' (action: 'Create') instead of taking an existing field!
-     * All existing fields must remain on the form in their respective sections unless the user explicitly requested to remove or move that field.
-     * Return the complete updated 'formLayout' object with ALL tabs and ALL sections preserved.
-   - SUBGRIDS SPECIFICATION ('subgrids'):
-     * When the user asks for a subgrid (e.g. 'add a subgrid', 'sous-grille', 'table liée'):
-     * You MUST use the exact properties:
-       'name': unique subgrid control name (e.g. 'subgrid_{0}_childtable'),
-       'label': title displayed above subgrid (e.g. 'Dossiers d''implantation'),
-       'targetEntity': logical schema name of child table (from AVAILABLE CHILD TABLES above),
-       'relationshipName': exact relationship schema name connecting the two tables.
-     * NEVER leave 'targetEntity' empty or guess alternate property names like 'entity' or 'targetTable'!
-   - DELETING / REMOVING FORM ELEMENTS (Sections, Tabs, Subgrids, Fields):
-     * When the user explicitly requests to delete or remove a section, tab, or subgrid (e.g. 'delete the section and subgrid 123tesgo', 'remove section X', 'supprimer la sous-grille Y'):
-     * You MUST either:
-       1) Omit that section/subgrid/tab from the returned 'formLayout' object, OR
-       2) Include it with '""action"": ""Delete""'.
-     * When removing a subgrid from a section, set that section's '""subgrids"": []' (empty array).
-     * When removing a field from a section, simply omit that field from that section's 'fields' array.
-   - If the user's request is NOT about modifying the form layout (e.g. only modifying list view columns, adding a field, or updating client scripts), DO NOT alter or drop the form layout! Omit 'formLayout' or return the full unmodified layout so existing sections are never lost!
-3. JAVASCRIPT AUTOMATION ('clientScripts'):
-   - If writing or updating JavaScript, MERGE the new functions into the existing script.
-   - Ensure every event handler (onLoad, onChange, onSave) is declared as a plain top-level function with 'window.<functionName> = <functionName>;' right after it.
-   - For field calculations or validations, write dedicated 'onChange' handlers with control.setNotification / clearNotification.
-4. LIST VIEW COLUMNS ('viewColumns') VS. RECORD FORM ('formLayout'):
-   - CRITICAL DISTINCTION:
-     * 'viewColumns' is the Table's LIST VIEW / GRID OF RECORDS (Vues publiques / Affichage des colonnes / 'Parcs Industriels actifs').
-     * 'formLayout' is the Table's RECORD FORM (Formulaire de saisie / Edit page with tabs and sections).
-   - When the user asks to modify the 'list view', 'view', 'vue', 'vue de liste', 'liste des enregistrements', 'grid columns', or 'only keep column X in the list view' (e.g. ""update the entity not formule but the list view that show us the record i want u to only keep the 'prix au m (mad)' clauam""):
-     * YOU MUST specify 'viewColumns' on the table with an array containing the column schema names to show in the list view (e.g. 'viewColumns': ['{0}_name', '{0}_prixm2']).
-     * DO NOT modify or strip 'formLayout' unless the user specifically asked to alter the form! Keep 'formLayout' untouched or unchanged!
-5. RETURN FORMAT:
+CRITICAL SURGICAL ARCHITECTURAL RULES (Brownfield Command-Based Patching):
+1. TARGET TABLE RESOLUTION MANDATE:
+   - If the user names or implies a specific table in their request (e.g. 'Parc Industriel'), apply changes to that table (e.g. 'dxc_parcindustriel') even if the UI selection differed.
+   - NEVER say you cannot act and NEVER output a summary without emitting the actual surgical JSON operations! Always generate the requested changes in the JSON payload.
+2. STATE PRESERVATION MANDATE (NEVER REGENERATE FULL FORM OR FULL SCRIPT):
+   - You MUST NOT output a full 'formLayout' object or rewrite the entire 'javaScriptCode' string from scratch when modifying an existing table!
+   - Full overwrites wipe untouched sections and are strictly forbidden.
+   - All untouched tabs, sections, fields, subgrids, and JavaScript functions remain locked in baseline memory.
+3. FORM LAYOUT SURGICAL COMMANDS ('formOperations'):
+   When the user asks to modify the form layout (add/delete/update sections, fields, subgrids, or move/reorder fields), emit an array of atomic commands in 'formOperations':
+   - Move / Reorder Field (CRITICAL FOR POSITIONING):
+     Use 'move_field' to place a field at a specific position or after/before another field:
+     {{ ""op"": ""move_field"", ""section"": ""sec_general"", ""field"": ""{0}_codeparc"", ""afterField"": ""{0}_name"" }}
+     or with 'beforeField':
+     {{ ""op"": ""move_field"", ""section"": ""sec_general"", ""field"": ""{0}_codeparc"", ""beforeField"": ""{0}_statutparc"" }}
+     or with 1-based index (e.g., position 2):
+     {{ ""op"": ""move_field"", ""section"": ""sec_general"", ""field"": ""{0}_codeparc"", ""index"": 2 }}
+   - Add Field with Optional Positioning:
+     {{ ""op"": ""add_field"", ""section"": ""sec_new"", ""field"": ""{0}_frais"", ""afterField"": ""{0}_name"" }}
+     (If 'afterField', 'beforeField', or 'index' is omitted, the field is appended to the section.)
+   - Remove Field from Section:
+     {{ ""op"": ""remove_field"", ""section"": ""Identification"", ""field"": ""{0}_oldfield"" }}
+   - Add Section:
+     {{ ""op"": ""add_section"", ""tab"": ""General"", ""section"": ""sec_new"", ""displayName"": ""New Section"", ""afterSection"": ""Identification"", ""columns"": 2 }}
+   - Delete Section:
+     {{ ""op"": ""delete_section"", ""section"": ""123tesgo"" }}
+   - Update Section:
+     {{ ""op"": ""update_section"", ""section"": ""sec_summary"", ""columns"": 3 }}
+   - Add Subgrid to Section:
+     {{ ""op"": ""add_subgrid"", ""section"": ""sec_new"", ""subgrid"": {{ ""name"": ""subgrid_child"", ""label"": ""Child"", ""targetEntity"": ""{0}_child"", ""relationshipName"": ""rel_name"" }} }}
+   - Delete Subgrid:
+     {{ ""op"": ""delete_subgrid"", ""subgrid"": {{ ""name"": ""subgrid_123tesgo"" }} }}
+   If no form changes are requested, emit an empty array [] or omit 'formOperations'.
+4. JAVASCRIPT SURGICAL PATCHES ('scriptPatches'):
+   Instead of rewriting 200 lines of JS, emit targeted function-level patches in 'scriptPatches':
+   - Update Function:
+     {{ ""action"": ""update_function"", ""functionName"": ""{4}_onLoad"", ""newCode"": ""function {4}_onLoad(executionContext) {{\n    var formContext = executionContext.getFormContext();\n    console.log('Updated load logic');\n}}"" }}
+   - Append Function:
+     {{ ""action"": ""append_function"", ""newCode"": ""function {4}_onFraisChange(executionContext) {{\n    var formContext = executionContext.getFormContext();\n    // validation logic\n}}\nwindow.{4}_onFieldChange = {4}_onFieldChange;"" }}
+   - Delete Function:
+     {{ ""action"": ""delete_function"", ""functionName"": ""{4}_old_function"" }}
+   If no script changes are requested, emit an empty array [] or omit 'scriptPatches'.
+5. ATTRIBUTES DELTA ('attributes'):
+   - Only list attributes that are being created (action: ""Create""), updated (action: ""Update""), or deleted (action: ""Delete"").
+   - DO NOT list existing untouched attributes!
+6. CRITICAL VIEW-COLUMNS TRAP WARNING:
+   - 'viewColumns' applies strictly to the Table's LIST VIEW / GRID OF RECORDS (savedquery).
+   - DO NOT emit 'viewColumns' unless the user EXPLICITLY asks to change the active list view or grid columns (e.g. 'add column to list view' or 'modify view columns').
+   - NEVER touch 'viewColumns' when the user asks about form layout, fields, sections, or JavaScript! If no list view changes were requested, OMIT 'viewColumns'.
+7. RETURN FORMAT:
    Return ONLY a single valid JSON object matching the specification below. NO markdown code fences, NO conversational text.
 
 JSON SPECIFICATION:
 {{
-  ""summary"": ""Explanation of delta modifications applied"",
+  ""summary"": ""Explanation of surgical delta modifications applied"",
   ""tables"": [
     {{
       ""schemaName"": ""{4}"",
@@ -618,62 +723,70 @@ JSON SPECIFICATION:
           ""action"": ""Create""
         }}
       ],
-      ""viewColumns"": [
-        ""{0}_name"",
-        ""{0}_prixm2""
-      ],
-      ""formLayout"": {{
-        ""tabs"": [
-          {{
-            ""name"": ""tab_general"",
-            ""displayName"": ""Général"",
-            ""sections"": [
-              {{
-                ""name"": ""sec_summary"",
-                ""displayName"": ""Synthèse & Identification"",
-                ""columns"": 2,
-                ""fields"": [""{0}_name"", ""{0}_code""],
-                ""subgrids"": []
-              }},
-              {{
-                ""name"": ""sec_subgrid_example"",
-                ""displayName"": ""Dossiers Associés"",
-                ""columns"": 1,
-                ""fields"": [],
-                ""subgrids"": [
-                  {{
-                    ""name"": ""subgrid_child"",
-                    ""label"": ""Dossiers d'implantation"",
-                    ""targetEntity"": ""{0}_childtable"",
-                    ""relationshipName"": ""{4}_{0}_childtable_{4}id""
-                  }}
-                ]
-              }},
-              {{
-                ""name"": ""sec_details"",
-                ""displayName"": ""Données & Paramètres"",
-                ""columns"": 3,
-                ""fields"": [""{0}_superficie"", ""{0}_prixm2""],
-                ""subgrids"": []
-              }}
-            ]
-          }}
-        ]
-      }},
-      ""clientScripts"": [
+      ""formOperations"": [
         {{
-          ""scriptName"": ""{0}_{4}_scripts.js"",
-          ""displayName"": ""Table Client Script"",
-          ""action"": ""Update"",
-          ""eventHandlers"": [
-            {{
-              ""eventType"": ""onChange"",
-              ""functionName"": ""{4}_onFieldChange"",
-              ""fieldTarget"": ""{0}_newfield"",
-              ""passExecutionContext"": true
-            }}
-          ],
-          ""javaScriptCode"": ""/* Complete updated JS code */""
+          ""op"": ""move_field"",
+          ""section"": ""sec_general"",
+          ""field"": ""{0}_codeparc"",
+          ""afterField"": ""{0}_name""
+        }},
+        {{
+          ""op"": ""delete_section"",
+          ""section"": ""123tesgo""
+        }},
+        {{
+          ""op"": ""add_section"",
+          ""tab"": ""General"",
+          ""section"": ""sec_new"",
+          ""displayName"": ""New Section"",
+          ""afterSection"": ""Identification"",
+          ""columns"": 2
+        }},
+        {{
+          ""op"": ""update_section"",
+          ""section"": ""sec_summary"",
+          ""columns"": 3
+        }},
+        {{
+          ""op"": ""add_field"",
+          ""section"": ""sec_new"",
+          ""field"": ""{0}_newfield""
+        }},
+        {{
+          ""op"": ""remove_field"",
+          ""section"": ""Identification"",
+          ""field"": ""{0}_removedfield""
+        }},
+        {{
+          ""op"": ""add_subgrid"",
+          ""section"": ""sec_new"",
+          ""subgrid"": {{
+            ""name"": ""subgrid_child"",
+            ""label"": ""Child"",
+            ""targetEntity"": ""{0}_child"",
+            ""relationshipName"": ""{4}_{0}_child_{4}id""
+          }}
+        }},
+        {{
+          ""op"": ""delete_subgrid"",
+          ""subgrid"": {{
+            ""name"": ""subgrid_123tesgo""
+          }}
+        }}
+      ],
+      ""scriptPatches"": [
+        {{
+          ""action"": ""update_function"",
+          ""functionName"": ""{4}_onLoad"",
+          ""newCode"": ""function {4}_onLoad(executionContext) {{\n    var formContext = executionContext.getFormContext();\n    console.log('{4} form loaded');\n}}""
+        }},
+        {{
+          ""action"": ""append_function"",
+          ""newCode"": ""function {4}_onFieldChange(executionContext) {{\n    var formContext = executionContext.getFormContext();\n    // validation logic\n}}\nwindow.{4}_onFieldChange = {4}_onFieldChange;""
+        }},
+        {{
+          ""action"": ""delete_function"",
+          ""functionName"": ""{4}_oldFunction""
         }}
       ]
     }}

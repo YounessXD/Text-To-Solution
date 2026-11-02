@@ -273,6 +273,7 @@ namespace DataverseAI.TextToSolution.AppCode.Services
                         DisplayName = wr.GetAttributeValue<string>("displayname") ?? wrName,
                         Description = wr.GetAttributeValue<string>("description") ?? string.Empty,
                         JavaScriptCode = jsCode,
+                        BaselineJavaScriptCode = jsCode,
                         Action = ComponentAction.Unchanged
                     };
 
@@ -494,6 +495,8 @@ namespace DataverseAI.TextToSolution.AppCode.Services
                 string formXml = form.GetAttributeValue<string>("formxml");
                 if (string.IsNullOrWhiteSpace(formXml)) return;
 
+                table.BaselineFormXml = formXml;
+
                 var doc = XDocument.Parse(formXml);
                 var formLayout = new FormLayoutPlan();
 
@@ -632,6 +635,7 @@ namespace DataverseAI.TextToSolution.AppCode.Services
                             Description = matchedScript.Description,
                             TargetTable = table.SchemaName,
                             JavaScriptCode = matchedScript.JavaScriptCode,
+                            BaselineJavaScriptCode = matchedScript.BaselineJavaScriptCode ?? matchedScript.JavaScriptCode,
                             Action = ComponentAction.Unchanged
                         };
 

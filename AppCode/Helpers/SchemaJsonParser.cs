@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.RegularExpressions;
 using Newtonsoft.Json;
 using DataverseAI.TextToSolution.AppCode.Models;
 
@@ -766,9 +767,73 @@ namespace DataverseAI.TextToSolution.AppCode.Helpers
                                 }
                             }
 
-                            // FormLayout (Surgically merged without discarding existing tabs or fields)
-                            if (tObj["formLayout"] != null)
+                            // Form Operations & Form Layout (State-Preserving Surgical Patching)
+                            var formOpsToken = tObj["formOperations"] ?? tObj["form_operations"] ?? tObj["operations"];
+                            var parsedFormOps = new List<FormOperation>();
+                            var opsArr = formOpsToken as Newtonsoft.Json.Linq.JArray;
+                            if (opsArr != null)
                             {
+                                foreach (var item in opsArr)
+                                {
+                                    var opObj = item as Newtonsoft.Json.Linq.JObject;
+                                    if (opObj == null) continue;
+
+                                    var formOp = new FormOperation
+                                    {
+                                        Op = ((string)opObj["op"] ?? string.Empty).ToLowerInvariant().Trim(),
+                                        Tab = (string)opObj["tab"] ?? "Général",
+                                        Section = (string)opObj["section"] ?? string.Empty,
+                                        DisplayName = (string)opObj["displayName"] ?? (string)opObj["label"] ?? string.Empty,
+                                        AfterSection = (string)opObj["afterSection"] ?? (string)opObj["after_section"] ?? string.Empty,
+                                        Columns = (int?)opObj["columns"] ?? 1,
+                                        Field = ((string)opObj["field"] ?? string.Empty).ToLowerInvariant().Trim(),
+                                        AfterField = ((string)opObj["afterField"] ?? (string)opObj["after_field"] ?? string.Empty).Trim(),
+                                        BeforeField = ((string)opObj["beforeField"] ?? (string)opObj["before_field"] ?? string.Empty).Trim(),
+                                        Index = (int?)opObj["index"] ?? (int?)opObj["position"]
+                                    };
+
+                                    var sgToken = opObj["subgrid"];
+                                    if (sgToken != null)
+                                    {
+                                        if (sgToken.Type == Newtonsoft.Json.Linq.JTokenType.String)
+                                        {
+                                            string sgStr = (string)sgToken;
+                                            formOp.SubgridName = sgStr;
+                                            formOp.Subgrid = new SubgridPlan { Name = sgStr, Label = sgStr };
+                                        }
+                                        else if (sgToken.Type == Newtonsoft.Json.Linq.JTokenType.Object)
+                                        {
+                                            formOp.Subgrid = sgToken.ToObject<SubgridPlan>();
+                                            if (formOp.Subgrid != null)
+                                            {
+                                                formOp.SubgridName = formOp.Subgrid.Name;
+                                            }
+                                        }
+                                    }
+                                    else if (formOp.Op.Contains("subgrid"))
+                                    {
+                                        formOp.SubgridName = formOp.Section;
+                                        formOp.Subgrid = new SubgridPlan { Name = formOp.Section, Label = formOp.DisplayName };
+                                    }
+
+                                    parsedFormOps.Add(formOp);
+                                }
+                            }
+
+                            if (parsedFormOps.Count > 0)
+                            {
+                                if (existingTable.FormOperations == null) existingTable.FormOperations = new List<FormOperation>();
+                                existingTable.FormOperations.AddRange(parsedFormOps);
+                                existingTable.Action = ComponentAction.Update;
+
+                                if (existingTable.FormLayout != null)
+                                {
+                                    ApplyFormOperationsToLayout(existingTable.FormLayout, parsedFormOps, existingTable);
+                                }
+                            }
+                            else if (tObj["formLayout"] != null && (existingTable.FormOperations == null || existingTable.FormOperations.Count == 0))
+                            {
+                                // Fallback only if no formOperations were supplied
                                 try
                                 {
                                     var layout = tObj["formLayout"].ToObject<FormLayoutPlan>();
@@ -806,7 +871,32 @@ namespace DataverseAI.TextToSolution.AppCode.Helpers
                                 }
                             }
 
-                            // ClientScripts
+                            // Script Patches & Client Scripts (State-Preserving Surgical Patching)
+                            var scriptPatchesToken = tObj["scriptPatches"] ?? tObj["script_patches"] ?? tObj["patches"];
+                            var parsedPatches = new List<ScriptPatch>();
+
+                            var patchArr = scriptPatchesToken as Newtonsoft.Json.Linq.JArray;
+                            if (patchArr != null)
+                            {
+                                foreach (var pItem in patchArr)
+                                {
+                                    var pObj = pItem as Newtonsoft.Json.Linq.JObject;
+                                    if (pObj == null) continue;
+
+                                    var patch = new ScriptPatch
+                                    {
+                                        Action = ((string)pObj["action"] ?? string.Empty).ToLowerInvariant().Trim(),
+                                        FunctionName = ((string)pObj["functionName"] ?? (string)pObj["function_name"] ?? string.Empty).Trim(),
+                                        NewCode = (string)pObj["newCode"] ?? (string)pObj["new_code"] ?? (string)pObj["code"] ?? string.Empty
+                                    };
+
+                                    if (!string.IsNullOrEmpty(patch.Action))
+                                    {
+                                        parsedPatches.Add(patch);
+                                    }
+                                }
+                            }
+
                             var scriptsArr = tObj["clientScripts"] as Newtonsoft.Json.Linq.JArray;
                             if (scriptsArr != null)
                             {
@@ -816,6 +906,21 @@ namespace DataverseAI.TextToSolution.AppCode.Helpers
                                     string sActionStr = (string)sObj["action"] ?? "Update";
                                     var sAction = ParseAction(sActionStr);
 
+                                    var innerPatches = sObj["scriptPatches"] as Newtonsoft.Json.Linq.JArray;
+                                    if (innerPatches != null)
+                                    {
+                                        foreach (Newtonsoft.Json.Linq.JObject ipObj in innerPatches)
+                                        {
+                                            var ip = new ScriptPatch
+                                            {
+                                                Action = ((string)ipObj["action"] ?? string.Empty).ToLowerInvariant().Trim(),
+                                                FunctionName = ((string)ipObj["functionName"] ?? string.Empty).Trim(),
+                                                NewCode = (string)ipObj["newCode"] ?? string.Empty
+                                            };
+                                            if (!string.IsNullOrEmpty(ip.Action)) parsedPatches.Add(ip);
+                                        }
+                                    }
+
                                     var existingScript = existingTable.ClientScripts.FirstOrDefault(s => 
                                         (!string.IsNullOrEmpty(sName) && string.Equals(s.ScriptName, sName, StringComparison.OrdinalIgnoreCase)) ||
                                         string.Equals(s.TargetTable, schemaName, StringComparison.OrdinalIgnoreCase));
@@ -823,7 +928,7 @@ namespace DataverseAI.TextToSolution.AppCode.Helpers
                                     if (existingScript != null)
                                     {
                                         existingScript.Action = sAction;
-                                        if (sObj["javaScriptCode"] != null)
+                                        if (parsedPatches.Count == 0 && sObj["javaScriptCode"] != null)
                                         {
                                             existingScript.JavaScriptCode = (string)sObj["javaScriptCode"];
                                         }
@@ -845,6 +950,39 @@ namespace DataverseAI.TextToSolution.AppCode.Helpers
                                         }
                                     }
                                 }
+                            }
+
+                            if (parsedPatches.Count > 0)
+                            {
+                                if (existingTable.ScriptPatches == null) existingTable.ScriptPatches = new List<ScriptPatch>();
+                                existingTable.ScriptPatches.AddRange(parsedPatches);
+                                existingTable.Action = ComponentAction.Update;
+
+                                var targetScript = existingTable.ClientScripts != null ? existingTable.ClientScripts.FirstOrDefault() : null;
+                                if (targetScript == null)
+                                {
+                                    string pfx = currentPlan.Solution != null ? currentPlan.Solution.PublisherPrefix : "dxc";
+                                    targetScript = new ClientScriptPlan
+                                    {
+                                        ScriptName = string.Format("{0}_{1}_scripts.js", pfx, existingTable.SchemaName),
+                                        DisplayName = string.Format("{0} Form Scripts", existingTable.DisplayName),
+                                        TargetTable = existingTable.SchemaName,
+                                        Action = ComponentAction.Update
+                                    };
+                                    if (existingTable.ClientScripts == null) existingTable.ClientScripts = new List<ClientScriptPlan>();
+                                    existingTable.ClientScripts.Add(targetScript);
+                                }
+
+                                if (targetScript.ScriptPatches == null) targetScript.ScriptPatches = new List<ScriptPatch>();
+                                targetScript.ScriptPatches.AddRange(parsedPatches);
+                                targetScript.Action = ComponentAction.Update;
+
+                                string baseJs = !string.IsNullOrEmpty(targetScript.BaselineJavaScriptCode)
+                                    ? targetScript.BaselineJavaScriptCode
+                                    : targetScript.JavaScriptCode;
+
+                                targetScript.JavaScriptCode = ApplyScriptPatches(baseJs, parsedPatches);
+                                SanitizeClientScript(targetScript);
                             }
                         }
                         else
@@ -1082,6 +1220,485 @@ namespace DataverseAI.TextToSolution.AppCode.Helpers
             }
 
             return new FormLayoutPlan { Tabs = mergedTabs };
+        }
+
+        private static void InsertFieldIntoList(List<string> fieldList, string fieldName, string afterField, string beforeField, int? index)
+        {
+            if (fieldList == null || string.IsNullOrWhiteSpace(fieldName)) return;
+            string cleanField = fieldName.ToLowerInvariant().Trim();
+            int insertAt = -1;
+
+            if (!string.IsNullOrWhiteSpace(afterField))
+            {
+                int targetIdx = fieldList.FindIndex(f => string.Equals(f.Trim(), afterField.Trim(), StringComparison.OrdinalIgnoreCase));
+                if (targetIdx >= 0)
+                {
+                    insertAt = targetIdx + 1;
+                }
+            }
+            else if (!string.IsNullOrWhiteSpace(beforeField))
+            {
+                int targetIdx = fieldList.FindIndex(f => string.Equals(f.Trim(), beforeField.Trim(), StringComparison.OrdinalIgnoreCase));
+                if (targetIdx >= 0)
+                {
+                    insertAt = targetIdx;
+                }
+            }
+            else if (index.HasValue)
+            {
+                int idx = index.Value > 0 ? index.Value - 1 : 0;
+                if (idx > fieldList.Count) idx = fieldList.Count;
+                insertAt = idx;
+            }
+
+            if (insertAt >= 0 && insertAt <= fieldList.Count)
+            {
+                fieldList.Insert(insertAt, cleanField);
+            }
+            else
+            {
+                fieldList.Add(cleanField);
+            }
+        }
+
+        public static void ApplyFormOperationsToLayout(FormLayoutPlan layout, List<FormOperation> operations, TablePlan table)
+        {
+            if (layout == null || operations == null || operations.Count == 0) return;
+            if (layout.Tabs == null) layout.Tabs = new List<FormTabPlan>();
+
+            foreach (var op in operations)
+            {
+                if (op == null || string.IsNullOrWhiteSpace(op.Op)) continue;
+                string action = op.Op.ToLowerInvariant().Trim();
+
+                // 1. ADD SECTION
+                if (action == "add_section")
+                {
+                    string targetTabName = !string.IsNullOrWhiteSpace(op.Tab) ? op.Tab.Trim() : "Général";
+                    var tab = layout.Tabs.FirstOrDefault(t => 
+                        string.Equals(t.Name, targetTabName, StringComparison.OrdinalIgnoreCase) || 
+                        string.Equals(t.DisplayName, targetTabName, StringComparison.OrdinalIgnoreCase));
+
+                    if (tab == null)
+                    {
+                        if (layout.Tabs.Count > 0)
+                        {
+                            tab = layout.Tabs[0];
+                        }
+                        else
+                        {
+                            tab = new FormTabPlan { Name = "tab_general", DisplayName = targetTabName, Sections = new List<FormSectionPlan>() };
+                            layout.Tabs.Add(tab);
+                        }
+                    }
+
+                    if (tab.Sections == null) tab.Sections = new List<FormSectionPlan>();
+
+                    // Avoid duplicate section
+                    var existingSec = tab.Sections.FirstOrDefault(s => 
+                        (!string.IsNullOrWhiteSpace(op.Section) && string.Equals(s.Name, op.Section, StringComparison.OrdinalIgnoreCase)) ||
+                        (!string.IsNullOrWhiteSpace(op.DisplayName) && string.Equals(s.DisplayName, op.DisplayName, StringComparison.OrdinalIgnoreCase)));
+
+                    if (existingSec != null)
+                    {
+                        if (op.Columns > 0) existingSec.Columns = op.Columns;
+                        if (!string.IsNullOrWhiteSpace(op.DisplayName)) existingSec.DisplayName = op.DisplayName;
+                        if (!string.IsNullOrWhiteSpace(op.Field) && !existingSec.Fields.Contains(op.Field.ToLowerInvariant().Trim()))
+                        {
+                            existingSec.Fields.Add(op.Field.ToLowerInvariant().Trim());
+                        }
+                        if (op.Subgrid != null)
+                        {
+                            if (existingSec.Subgrids == null) existingSec.Subgrids = new List<SubgridPlan>();
+                            if (!existingSec.Subgrids.Any(sg => string.Equals(sg.Name, op.Subgrid.Name, StringComparison.OrdinalIgnoreCase)))
+                                existingSec.Subgrids.Add(op.Subgrid);
+                        }
+                        continue;
+                    }
+
+                    var newSec = new FormSectionPlan
+                    {
+                        Name = !string.IsNullOrWhiteSpace(op.Section) ? op.Section.Trim() : "sec_" + Guid.NewGuid().ToString("N").Substring(0, 8),
+                        DisplayName = !string.IsNullOrWhiteSpace(op.DisplayName) ? op.DisplayName.Trim() : op.Section,
+                        Columns = op.Columns > 0 ? op.Columns : 1,
+                        Fields = new List<string>(),
+                        Subgrids = new List<SubgridPlan>()
+                    };
+
+                    if (!string.IsNullOrWhiteSpace(op.Field))
+                    {
+                        newSec.Fields.Add(op.Field.ToLowerInvariant().Trim());
+                    }
+                    if (op.Subgrid != null)
+                    {
+                        newSec.Subgrids.Add(op.Subgrid);
+                    }
+
+                    int insertIdx = -1;
+                    if (!string.IsNullOrWhiteSpace(op.AfterSection))
+                    {
+                        insertIdx = tab.Sections.FindIndex(s => 
+                            string.Equals(s.Name, op.AfterSection.Trim(), StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(s.DisplayName, op.AfterSection.Trim(), StringComparison.OrdinalIgnoreCase));
+                    }
+
+                    if (insertIdx >= 0)
+                    {
+                        tab.Sections.Insert(insertIdx + 1, newSec);
+                    }
+                    else
+                    {
+                        tab.Sections.Add(newSec);
+                    }
+                }
+                // 2. DELETE SECTION
+                else if (action == "delete_section" || action == "remove_section")
+                {
+                    string targetSec = !string.IsNullOrWhiteSpace(op.Section) ? op.Section.Trim() : op.DisplayName;
+                    if (string.IsNullOrWhiteSpace(targetSec)) continue;
+
+                    foreach (var tab in layout.Tabs)
+                    {
+                        if (tab.Sections != null)
+                        {
+                            tab.Sections.RemoveAll(s => 
+                                string.Equals(s.Name, targetSec, StringComparison.OrdinalIgnoreCase) ||
+                                string.Equals(s.DisplayName, targetSec, StringComparison.OrdinalIgnoreCase));
+                        }
+                    }
+                }
+                // 3. UPDATE SECTION
+                else if (action == "update_section")
+                {
+                    string targetSec = !string.IsNullOrWhiteSpace(op.Section) ? op.Section.Trim() : op.DisplayName;
+                    if (string.IsNullOrWhiteSpace(targetSec)) continue;
+
+                    foreach (var tab in layout.Tabs)
+                    {
+                        if (tab.Sections != null)
+                        {
+                            var s = tab.Sections.FirstOrDefault(sec => 
+                                string.Equals(sec.Name, targetSec, StringComparison.OrdinalIgnoreCase) ||
+                                string.Equals(sec.DisplayName, targetSec, StringComparison.OrdinalIgnoreCase));
+                            if (s != null)
+                            {
+                                if (!string.IsNullOrWhiteSpace(op.DisplayName)) s.DisplayName = op.DisplayName.Trim();
+                                if (op.Columns > 0) s.Columns = op.Columns;
+                                break;
+                            }
+                        }
+                    }
+                }
+                // 4. ADD FIELD
+                else if (action == "add_field")
+                {
+                    if (string.IsNullOrWhiteSpace(op.Field)) continue;
+                    string fieldName = op.Field.ToLowerInvariant().Trim();
+                    string targetSec = !string.IsNullOrWhiteSpace(op.Section) ? op.Section.Trim() : string.Empty;
+
+                    FormSectionPlan targetSection = null;
+                    if (!string.IsNullOrEmpty(targetSec))
+                    {
+                        foreach (var tab in layout.Tabs)
+                        {
+                            if (tab.Sections != null)
+                            {
+                                targetSection = tab.Sections.FirstOrDefault(s => 
+                                    string.Equals(s.Name, targetSec, StringComparison.OrdinalIgnoreCase) ||
+                                    string.Equals(s.DisplayName, targetSec, StringComparison.OrdinalIgnoreCase));
+                                if (targetSection != null) break;
+                            }
+                        }
+                    }
+
+                    if (targetSection == null)
+                    {
+                        // Fallback to first section of first tab
+                        if (layout.Tabs.Count > 0 && layout.Tabs[0].Sections != null && layout.Tabs[0].Sections.Count > 0)
+                        {
+                            targetSection = layout.Tabs[0].Sections[0];
+                        }
+                    }
+
+                    if (targetSection != null)
+                    {
+                        if (targetSection.Fields == null) targetSection.Fields = new List<string>();
+                        int existingIdx = targetSection.Fields.FindIndex(f => string.Equals(f.Trim(), fieldName, StringComparison.OrdinalIgnoreCase));
+                        if (existingIdx >= 0)
+                        {
+                            // If field exists and position is requested, reposition it
+                            if (!string.IsNullOrEmpty(op.AfterField) || !string.IsNullOrEmpty(op.BeforeField) || op.Index.HasValue)
+                            {
+                                targetSection.Fields.RemoveAt(existingIdx);
+                                InsertFieldIntoList(targetSection.Fields, fieldName, op.AfterField, op.BeforeField, op.Index);
+                            }
+                        }
+                        else
+                        {
+                            InsertFieldIntoList(targetSection.Fields, fieldName, op.AfterField, op.BeforeField, op.Index);
+                        }
+                    }
+                }
+                // 4b. MOVE / REORDER FIELD
+                else if (action == "move_field" || action == "reorder_field")
+                {
+                    if (string.IsNullOrWhiteSpace(op.Field)) continue;
+                    string fieldName = op.Field.ToLowerInvariant().Trim();
+                    string targetSec = !string.IsNullOrWhiteSpace(op.Section) ? op.Section.Trim() : string.Empty;
+
+                    // Remove field from wherever it currently is in layout
+                    foreach (var tab in layout.Tabs)
+                    {
+                        if (tab.Sections != null)
+                        {
+                            foreach (var s in tab.Sections)
+                            {
+                                if (s.Fields != null)
+                                {
+                                    s.Fields.RemoveAll(f => string.Equals(f.Trim(), fieldName, StringComparison.OrdinalIgnoreCase));
+                                }
+                            }
+                        }
+                    }
+
+                    FormSectionPlan targetSection = null;
+                    if (!string.IsNullOrEmpty(targetSec))
+                    {
+                        foreach (var tab in layout.Tabs)
+                        {
+                            if (tab.Sections != null)
+                            {
+                                targetSection = tab.Sections.FirstOrDefault(s => 
+                                    string.Equals(s.Name, targetSec, StringComparison.OrdinalIgnoreCase) ||
+                                    string.Equals(s.DisplayName, targetSec, StringComparison.OrdinalIgnoreCase));
+                                if (targetSection != null) break;
+                            }
+                        }
+                    }
+
+                    if (targetSection == null)
+                    {
+                        if (layout.Tabs.Count > 0 && layout.Tabs[0].Sections != null && layout.Tabs[0].Sections.Count > 0)
+                        {
+                            targetSection = layout.Tabs[0].Sections[0];
+                        }
+                    }
+
+                    if (targetSection != null)
+                    {
+                        if (targetSection.Fields == null) targetSection.Fields = new List<string>();
+                        InsertFieldIntoList(targetSection.Fields, fieldName, op.AfterField, op.BeforeField, op.Index);
+                    }
+                }
+                // 5. REMOVE FIELD
+                else if (action == "remove_field" || action == "delete_field")
+                {
+                    if (string.IsNullOrWhiteSpace(op.Field)) continue;
+                    string fieldName = op.Field.ToLowerInvariant().Trim();
+
+                    foreach (var tab in layout.Tabs)
+                    {
+                        if (tab.Sections != null)
+                        {
+                            foreach (var s in tab.Sections)
+                            {
+                                if (s.Fields != null)
+                                {
+                                    s.Fields.RemoveAll(f => string.Equals(f.Trim(), fieldName, StringComparison.OrdinalIgnoreCase));
+                                }
+                            }
+                        }
+                    }
+                }
+                // 6. ADD SUBGRID
+                else if (action == "add_subgrid")
+                {
+                    var subgrid = op.Subgrid;
+                    if (subgrid == null && !string.IsNullOrWhiteSpace(op.SubgridName))
+                    {
+                        subgrid = new SubgridPlan { Name = op.SubgridName, Label = op.DisplayName ?? op.SubgridName };
+                    }
+                    if (subgrid == null) continue;
+
+                    string targetSec = !string.IsNullOrWhiteSpace(op.Section) ? op.Section.Trim() : string.Empty;
+                    FormSectionPlan targetSection = null;
+
+                    if (!string.IsNullOrEmpty(targetSec))
+                    {
+                        foreach (var tab in layout.Tabs)
+                        {
+                            if (tab.Sections != null)
+                            {
+                                targetSection = tab.Sections.FirstOrDefault(s => 
+                                    string.Equals(s.Name, targetSec, StringComparison.OrdinalIgnoreCase) ||
+                                    string.Equals(s.DisplayName, targetSec, StringComparison.OrdinalIgnoreCase));
+                                if (targetSection != null) break;
+                            }
+                        }
+                    }
+
+                    if (targetSection == null)
+                    {
+                        if (layout.Tabs.Count > 0 && layout.Tabs[0].Sections != null && layout.Tabs[0].Sections.Count > 0)
+                        {
+                            targetSection = layout.Tabs[0].Sections[0];
+                        }
+                    }
+
+                    if (targetSection != null)
+                    {
+                        if (targetSection.Subgrids == null) targetSection.Subgrids = new List<SubgridPlan>();
+                        targetSection.Subgrids.RemoveAll(sg => string.Equals(sg.Name, subgrid.Name, StringComparison.OrdinalIgnoreCase));
+                        targetSection.Subgrids.Add(subgrid);
+                    }
+                }
+                // 7. DELETE SUBGRID
+                else if (action == "delete_subgrid" || action == "remove_subgrid")
+                {
+                    string sgName = !string.IsNullOrWhiteSpace(op.SubgridName) ? op.SubgridName.Trim() : (op.Subgrid != null ? op.Subgrid.Name : op.Section);
+                    if (string.IsNullOrWhiteSpace(sgName)) continue;
+
+                    foreach (var tab in layout.Tabs)
+                    {
+                        if (tab.Sections != null)
+                        {
+                            foreach (var s in tab.Sections)
+                            {
+                                if (s.Subgrids != null)
+                                {
+                                    s.Subgrids.RemoveAll(sg => string.Equals(sg.Name, sgName, StringComparison.OrdinalIgnoreCase));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        public static string ApplyScriptPatches(string rawJs, List<ScriptPatch> patches)
+        {
+            if (patches == null || patches.Count == 0) return rawJs ?? string.Empty;
+            string code = rawJs ?? string.Empty;
+
+            foreach (var patch in patches)
+            {
+                if (patch == null || string.IsNullOrWhiteSpace(patch.Action)) continue;
+                string action = patch.Action.ToLowerInvariant().Trim();
+                string fnName = (patch.FunctionName ?? string.Empty).Trim();
+                string newCode = (patch.NewCode ?? string.Empty).Trim();
+
+                if (action == "update_function")
+                {
+                    int startPos, endPos;
+                    if (!string.IsNullOrEmpty(fnName) && FindFunctionBlock(code, fnName, out startPos, out endPos))
+                    {
+                        int extendedEnd = FindWindowBindingEnd(code, fnName, endPos);
+                        code = code.Substring(0, startPos) + newCode + code.Substring(extendedEnd);
+                    }
+                    else if (!string.IsNullOrEmpty(newCode))
+                    {
+                        // Fallback: append if function not found
+                        code = code.TrimEnd() + "\n\n" + newCode + "\n";
+                    }
+                }
+                else if (action == "append_function" || action == "add_function")
+                {
+                    if (!string.IsNullOrEmpty(newCode))
+                    {
+                        code = code.TrimEnd() + "\n\n" + newCode + "\n";
+                    }
+                }
+                else if (action == "delete_function" || action == "remove_function")
+                {
+                    int startPos, endPos;
+                    if (!string.IsNullOrEmpty(fnName) && FindFunctionBlock(code, fnName, out startPos, out endPos))
+                    {
+                        int extendedEnd = FindWindowBindingEnd(code, fnName, endPos);
+                        code = code.Substring(0, startPos) + code.Substring(extendedEnd);
+                    }
+                }
+            }
+
+            return code;
+        }
+
+        public static bool FindFunctionBlock(string code, string functionName, out int startPos, out int endPos)
+        {
+            startPos = -1;
+            endPos = -1;
+            if (string.IsNullOrEmpty(code) || string.IsNullOrEmpty(functionName)) return false;
+
+            string pattern = @"\bfunction\s+" + Regex.Escape(functionName) + @"\s*\([^)]*\)\s*\{";
+            var match = Regex.Match(code, pattern);
+            if (!match.Success)
+            {
+                string pattern2 = @"\b(var|let|const)\s+" + Regex.Escape(functionName) + @"\s*=\s*(?:async\s+)?function\s*\([^)]*\)\s*\{";
+                match = Regex.Match(code, pattern2);
+            }
+            if (!match.Success) return false;
+
+            startPos = match.Index;
+            int braceIndex = match.Index + match.Length - 1;
+
+            int depth = 0;
+            bool inString = false;
+            char stringChar = '\0';
+            bool inLineComment = false;
+            bool inBlockComment = false;
+
+            for (int i = braceIndex; i < code.Length; i++)
+            {
+                char c = code[i];
+                char next = (i + 1 < code.Length) ? code[i + 1] : '\0';
+
+                if (inLineComment)
+                {
+                    if (c == '\n') inLineComment = false;
+                    continue;
+                }
+                if (inBlockComment)
+                {
+                    if (c == '*' && next == '/') { inBlockComment = false; i++; }
+                    continue;
+                }
+                if (inString)
+                {
+                    if (c == '\\') { i++; continue; }
+                    if (c == stringChar) inString = false;
+                    continue;
+                }
+
+                if (c == '/' && next == '/') { inLineComment = true; i++; continue; }
+                if (c == '/' && next == '*') { inBlockComment = true; i++; continue; }
+                if (c == '"' || c == '\'' || c == '`') { inString = true; stringChar = c; continue; }
+
+                if (c == '{') depth++;
+                else if (c == '}')
+                {
+                    depth--;
+                    if (depth == 0)
+                    {
+                        endPos = i + 1;
+                        return true;
+                    }
+                }
+            }
+
+            return false;
+        }
+
+        public static int FindWindowBindingEnd(string code, string functionName, int functionEndPos)
+        {
+            if (string.IsNullOrEmpty(code) || functionEndPos >= code.Length) return functionEndPos;
+
+            string sub = code.Substring(functionEndPos);
+            string pattern = @"^\s*(?:window\s*\.\s*" + Regex.Escape(functionName) + @"\s*=\s*" + Regex.Escape(functionName) + @"\s*;?)";
+            var match = Regex.Match(sub, pattern);
+            if (match.Success)
+            {
+                return functionEndPos + match.Length;
+            }
+            return functionEndPos;
         }
     }
 }
