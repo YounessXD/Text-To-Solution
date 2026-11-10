@@ -20,7 +20,7 @@ namespace DataverseAI.TextToSolution.AppCode.Services
         public DataverseSolutionLoader(
             IOrganizationService service,
             Action<string, LogLevel> logAction,
-            Action<int, string> progressAction)
+            Action<int, string> progressAction = null)
         {
             _service = service;
             _logAction = logAction;
@@ -459,6 +459,12 @@ namespace DataverseAI.TextToSolution.AppCode.Services
             return table;
         }
 
+        public void RefreshMainForm(TablePlan table)
+        {
+            if (table == null) return;
+            QueryAndParseMainForm(table, null);
+        }
+
         private void QueryAndParseMainForm(
             TablePlan table, 
             Dictionary<string, ClientScriptPlan> webResourcesMap)
@@ -467,7 +473,7 @@ namespace DataverseAI.TextToSolution.AppCode.Services
             {
                 var formQ = new QueryExpression("systemform")
                 {
-                    ColumnSet = new ColumnSet("formid", "name", "formxml", "type"),
+                    ColumnSet = new ColumnSet("formid", "name", "formxml", "type", "versionnumber"),
                     Criteria = new FilterExpression
                     {
                         Conditions =
@@ -496,6 +502,7 @@ namespace DataverseAI.TextToSolution.AppCode.Services
                 if (string.IsNullOrWhiteSpace(formXml)) return;
 
                 table.BaselineFormXml = formXml;
+                table.BaselineFormVersion = form.Contains("versionnumber") ? (long?)form.GetAttributeValue<long>("versionnumber") : null;
 
                 var doc = XDocument.Parse(formXml);
                 var formLayout = new FormLayoutPlan();
@@ -533,46 +540,76 @@ namespace DataverseAI.TextToSolution.AppCode.Services
                             ShowLabel = !string.Equals((string)sElem.Attribute("showlabel"), "false", StringComparison.OrdinalIgnoreCase)
                         };
 
-                        // Extract controls
-                        var ctrlElements = sElem.Descendants().Where(e => e.Name.LocalName.Equals("control", StringComparison.OrdinalIgnoreCase)).ToList();
-                        foreach (var cElem in ctrlElements)
+                        // Extract rows, cells, and controls preserving exact row structure
+                        var rowsContainer = sElem.Descendants().FirstOrDefault(e => e.Name.LocalName.Equals("rows", StringComparison.OrdinalIgnoreCase));
+                        if (rowsContainer != null)
                         {
-                            string fieldName = (string)cElem.Attribute("datafieldname");
-                            string ctrlId = (string)cElem.Attribute("id");
-                            string classId = (string)cElem.Attribute("classid");
-
-                            if (!string.IsNullOrEmpty(fieldName))
+                            var rowElements = rowsContainer.Elements().Where(e => e.Name.LocalName.Equals("row", StringComparison.OrdinalIgnoreCase)).ToList();
+                            foreach (var rElem in rowElements)
                             {
-                                if (!secPlan.Fields.Contains(fieldName.ToLowerInvariant()))
+                                var rowFields = new List<string>();
+                                var cellElements = rElem.Elements().Where(e => e.Name.LocalName.Equals("cell", StringComparison.OrdinalIgnoreCase)).ToList();
+                                foreach (var cell in cellElements)
+                                {
+                                    var ctrl = cell.Descendants().FirstOrDefault(e => e.Name.LocalName.Equals("control", StringComparison.OrdinalIgnoreCase));
+                                    if (ctrl != null)
+                                    {
+                                        string fieldName = (string)ctrl.Attribute("datafieldname");
+                                        string ctrlId = (string)ctrl.Attribute("id");
+                                        string classId = (string)ctrl.Attribute("classid");
+
+                                        if (!string.IsNullOrEmpty(fieldName))
+                                        {
+                                            string fnLower = fieldName.ToLowerInvariant().Trim();
+                                            if (!rowFields.Contains(fnLower))
+                                            {
+                                                rowFields.Add(fnLower);
+                                            }
+                                        }
+                                        else if (!string.IsNullOrEmpty(classId) && 
+                                                 (classId.IndexOf("E7A81278", StringComparison.OrdinalIgnoreCase) >= 0 || 
+                                                  string.Equals((string)ctrl.Attribute("indicationfirst"), "subgrid", StringComparison.OrdinalIgnoreCase)))
+                                        {
+                                            var subgridPlan = new SubgridPlan
+                                            {
+                                                Name = ctrlId ?? "subgrid",
+                                                Label = GetElementLabelDescription(cell, ctrlId ?? "Subgrid")
+                                            };
+
+                                            var paramElem = ctrl.Elements().FirstOrDefault(e => e.Name.LocalName.Equals("parameters", StringComparison.OrdinalIgnoreCase));
+                                            if (paramElem != null)
+                                            {
+                                                var tgtElem = paramElem.Elements().FirstOrDefault(e => e.Name.LocalName.Equals("TargetEntityType", StringComparison.OrdinalIgnoreCase));
+                                                if (tgtElem != null) subgridPlan.TargetEntity = tgtElem.Value;
+
+                                                var relElem = paramElem.Elements().FirstOrDefault(e => e.Name.LocalName.Equals("RelationshipName", StringComparison.OrdinalIgnoreCase));
+                                                if (relElem != null) subgridPlan.RelationshipName = relElem.Value;
+
+                                                var viewElem = paramElem.Elements().FirstOrDefault(e => e.Name.LocalName.Equals("ViewId", StringComparison.OrdinalIgnoreCase));
+                                                if (viewElem != null) subgridPlan.DefaultViewId = viewElem.Value;
+                                            }
+
+                                            secPlan.Subgrids.Add(subgridPlan);
+                                        }
+                                    }
+                                }
+                                if (rowFields.Count > 0)
+                                {
+                                    secPlan.Rows.Add(rowFields);
+                                }
+                            }
+                        }
+                        else
+                        {
+                            // Fallback if section has no <rows> container
+                            var ctrlElements = sElem.Descendants().Where(e => e.Name.LocalName.Equals("control", StringComparison.OrdinalIgnoreCase)).ToList();
+                            foreach (var cElem in ctrlElements)
+                            {
+                                string fieldName = (string)cElem.Attribute("datafieldname");
+                                if (!string.IsNullOrEmpty(fieldName))
                                 {
                                     secPlan.Fields.Add(fieldName.ToLowerInvariant());
                                 }
-                            }
-                            else if (!string.IsNullOrEmpty(classId) && 
-                                     (classId.IndexOf("E7A81278", StringComparison.OrdinalIgnoreCase) >= 0 || 
-                                      string.Equals((string)cElem.Attribute("indicationfirst"), "subgrid", StringComparison.OrdinalIgnoreCase)))
-                            {
-                                // Subgrid control
-                                var subgridPlan = new SubgridPlan
-                                {
-                                    Name = ctrlId ?? "subgrid",
-                                    Label = GetElementLabelDescription(cElem.Parent, ctrlId ?? "Subgrid")
-                                };
-
-                                var paramElem = cElem.Elements().FirstOrDefault(e => e.Name.LocalName.Equals("parameters", StringComparison.OrdinalIgnoreCase));
-                                if (paramElem != null)
-                                {
-                                    var tgtElem = paramElem.Elements().FirstOrDefault(e => e.Name.LocalName.Equals("TargetEntityType", StringComparison.OrdinalIgnoreCase));
-                                    if (tgtElem != null) subgridPlan.TargetEntity = tgtElem.Value;
-
-                                    var relElem = paramElem.Elements().FirstOrDefault(e => e.Name.LocalName.Equals("RelationshipName", StringComparison.OrdinalIgnoreCase));
-                                    if (relElem != null) subgridPlan.RelationshipName = relElem.Value;
-
-                                    var viewElem = paramElem.Elements().FirstOrDefault(e => e.Name.LocalName.Equals("ViewId", StringComparison.OrdinalIgnoreCase));
-                                    if (viewElem != null) subgridPlan.DefaultViewId = viewElem.Value;
-                                }
-
-                                secPlan.Subgrids.Add(subgridPlan);
                             }
                         }
 

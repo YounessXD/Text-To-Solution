@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Net.Http;
 using System.Text;
@@ -6,6 +7,9 @@ using System.Threading.Tasks;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using DataverseAI.TextToSolution.AppCode.Models;
+using DataverseAI.TextToSolution.AppCode.Models.Modification;
+using DataverseAI.TextToSolution.AppCode.Models.Modification.Contracts;
+using DataverseAI.TextToSolution.AppCode.Services.Modification;
 using DataverseAI.TextToSolution.AppCode.Helpers;
 
 namespace DataverseAI.TextToSolution.AppCode.Services
@@ -721,6 +725,96 @@ window.{1}_onLoad = {1}_onLoad;
             }
 
             return SchemaJsonParser.ApplyCopilotDelta(rawResponse, currentPlan);
+        }
+
+        #endregion
+
+        #region MainForm Scope Declarative Modification Planning
+
+        public async Task<MainFormDesiredStateResponse> PlanMainFormModificationAsync(
+            TablePlan targetTable,
+            SolutionPlan currentPlan,
+            string userInstruction,
+            PluginSettings settings,
+            Action<string> progressCallback = null)
+        {
+            if (targetTable == null) throw new ArgumentNullException("targetTable");
+            if (string.IsNullOrWhiteSpace(userInstruction)) throw new ArgumentException("userInstruction cannot be empty", "userInstruction");
+
+            if (string.Equals(settings.AiProvider, "Claude", StringComparison.OrdinalIgnoreCase))
+            {
+                if (string.IsNullOrWhiteSpace(settings.ClaudeApiKey))
+                    throw new InvalidOperationException("Claude API Key is not set. Please open Settings and enter your Anthropic API key.");
+            }
+            else
+            {
+                if (string.IsNullOrWhiteSpace(settings.GeminiApiKey))
+                    throw new InvalidOperationException("Gemini API Key is not set. Please open Settings and enter your Google AI Studio API key.");
+            }
+
+            if (progressCallback != null)
+            {
+                progressCallback(string.Format("AI Copilot: Preparing layout context for '{0}'...", targetTable.DisplayName));
+            }
+
+            // Find related tables for subgrids or lookup context
+            var relatedTables = new List<TablePlan>();
+            if (currentPlan != null && currentPlan.Tables != null)
+            {
+                var relNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                if (targetTable.Relationships != null)
+                {
+                    foreach (var r in targetTable.Relationships)
+                    {
+                        if (!string.IsNullOrWhiteSpace(r.ParentTable)) relNames.Add(r.ParentTable);
+                    }
+                }
+                foreach (var other in currentPlan.Tables)
+                {
+                    if (other.Relationships != null && other.Relationships.Any(r => string.Equals(r.ParentTable, targetTable.SchemaName, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        relNames.Add(other.SchemaName);
+                    }
+                }
+                relatedTables = currentPlan.Tables.Where(t =>
+                    !string.Equals(t.SchemaName, targetTable.SchemaName, StringComparison.OrdinalIgnoreCase) &&
+                    relNames.Contains(t.SchemaName)).Take(4).ToList();
+            }
+
+            string prefix = (currentPlan != null && currentPlan.Solution != null && !string.IsNullOrWhiteSpace(currentPlan.Solution.PublisherPrefix))
+                ? currentPlan.Solution.PublisherPrefix.Trim()
+                : (string.IsNullOrWhiteSpace(settings.DefaultPublisherPrefix) ? "ai" : settings.DefaultPublisherPrefix.Trim());
+
+            string prompt = ScopePromptBuilder.BuildMainFormPrompt(targetTable, relatedTables, prefix, userInstruction);
+
+            if (progressCallback != null)
+            {
+                progressCallback(string.Format("AI Copilot: Querying {0} for layout patch...", settings.AiProvider));
+            }
+
+            string rawResponse = null;
+            if (string.Equals(settings.AiProvider, "Claude", StringComparison.OrdinalIgnoreCase))
+            {
+                rawResponse = await CallClaudeRawAsync(prompt, "You are an expert Dataverse forms architect. Return ONLY valid JSON conforming to the layout patch specification. Do not include markdown code block wrappers or explanations outside JSON.", settings, 0.0);
+            }
+            else
+            {
+                rawResponse = await CallGeminiRawAsync(prompt, settings, 0.0);
+            }
+
+            if (string.IsNullOrWhiteSpace(rawResponse))
+            {
+                throw new InvalidOperationException("AI service returned an empty response.");
+            }
+
+            string cleanJson = SchemaJsonParser.CleanJsonString(rawResponse);
+            var desiredResponse = JsonConvert.DeserializeObject<MainFormDesiredStateResponse>(cleanJson);
+            if (desiredResponse == null)
+            {
+                throw new InvalidOperationException("Could not deserialize AI response into MainFormDesiredStateResponse.");
+            }
+
+            return desiredResponse;
         }
 
         #endregion

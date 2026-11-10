@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using Newtonsoft.Json;
+using DataverseAI.TextToSolution.AppCode.Models.Modification;
 
 namespace DataverseAI.TextToSolution.AppCode.Models
 {
@@ -93,6 +94,8 @@ namespace DataverseAI.TextToSolution.AppCode.Models
 
     public class FormSectionPlan
     {
+        private SectionFieldsList _fields;
+
         public FormSectionPlan()
         {
             Name = "section_general";
@@ -100,8 +103,9 @@ namespace DataverseAI.TextToSolution.AppCode.Models
             Columns = 1;
             Visible = true;
             ShowLabel = true;
-            Fields = new List<string>();
+            Rows = new List<List<string>>();
             Subgrids = new List<SubgridPlan>();
+            _fields = new SectionFieldsList(this);
         }
 
         public string Name { get; set; }
@@ -109,11 +113,154 @@ namespace DataverseAI.TextToSolution.AppCode.Models
         public int Columns { get; set; } // 1, 2, or 3
         public bool Visible { get; set; }
         public bool ShowLabel { get; set; }
-        public List<string> Fields { get; set; }
+
+        // Single source of truth for section controls: rows of field logical names
+        [JsonProperty("rows")]
+        public List<List<string>> Rows { get; set; }
+
         public List<SubgridPlan> Subgrids { get; set; }
 
         [JsonProperty("action")]
         public string Action { get; set; }
+
+        // Seamless List<string> proxy synchronized to Rows
+        [JsonIgnore]
+        public List<string> Fields
+        {
+            get
+            {
+                if (_fields == null) _fields = new SectionFieldsList(this);
+                _fields.LoadFromRows();
+                return _fields;
+            }
+            set
+            {
+                if (_fields == null) _fields = new SectionFieldsList(this);
+                _fields.Clear();
+                if (value != null) _fields.AddRange(value);
+            }
+        }
+
+        // Backward-compatible JSON deserializer fallback if legacy JSON supplied flat "fields"
+        [JsonProperty("fields")]
+        public List<string> LegacyFields
+        {
+            get { return Fields.ToList(); }
+            set
+            {
+                if (value != null)
+                {
+                    if (Rows == null) Rows = new List<List<string>>();
+                    if (Rows.Count == 0)
+                    {
+                        int cols = Columns > 0 ? Columns : 1;
+                        for (int i = 0; i < value.Count; i += cols)
+                        {
+                            Rows.Add(value.Skip(i).Take(cols).ToList());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    public class SectionFieldsList : List<string>
+    {
+        private readonly FormSectionPlan _section;
+        private bool _syncing;
+
+        public SectionFieldsList(FormSectionPlan section)
+        {
+            _section = section;
+        }
+
+        public void LoadFromRows()
+        {
+            if (_syncing || _section == null || _section.Rows == null) return;
+            _syncing = true;
+            try
+            {
+                base.Clear();
+                foreach (var r in _section.Rows)
+                {
+                    if (r != null)
+                    {
+                        foreach (var f in r)
+                        {
+                            if (!string.IsNullOrWhiteSpace(f)) base.Add(f.Trim());
+                        }
+                    }
+                }
+            }
+            finally
+            {
+                _syncing = false;
+            }
+        }
+
+        public void SyncToRows()
+        {
+            if (_syncing || _section == null) return;
+            _syncing = true;
+            try
+            {
+                if (_section.Rows == null) _section.Rows = new List<List<string>>();
+                _section.Rows.Clear();
+                int cols = _section.Columns > 0 ? _section.Columns : 1;
+                for (int i = 0; i < this.Count; i += cols)
+                {
+                    _section.Rows.Add(this.Skip(i).Take(cols).ToList());
+                }
+            }
+            finally
+            {
+                _syncing = false;
+            }
+        }
+
+        public new void Add(string item)
+        {
+            base.Add(item);
+            SyncToRows();
+        }
+
+        public new void AddRange(IEnumerable<string> collection)
+        {
+            base.AddRange(collection);
+            SyncToRows();
+        }
+
+        public new void Clear()
+        {
+            base.Clear();
+            SyncToRows();
+        }
+
+        public new bool Remove(string item)
+        {
+            bool removed = base.Remove(item);
+            if (removed) SyncToRows();
+            return removed;
+        }
+
+        public new int RemoveAll(Predicate<string> match)
+        {
+            int removed = base.RemoveAll(match);
+            if (removed > 0) SyncToRows();
+            return removed;
+        }
+
+        public new void RemoveAt(int index)
+        {
+            base.RemoveAt(index);
+            SyncToRows();
+        }
+
+        public new void Insert(int index, string item)
+        {
+            base.Insert(index, item);
+            SyncToRows();
+        }
     }
 
     public class SubgridPlan
@@ -318,10 +465,20 @@ namespace DataverseAI.TextToSolution.AppCode.Models
         public List<string> ViewColumns { get; set; }
         public FormLayoutPlan FormLayout { get; set; }
         public string BaselineFormXml { get; set; }
+        public DateTime? BaselineFormModifiedOn { get; set; }
+        public long? BaselineFormVersion { get; set; }
         public List<FormOperation> FormOperations { get; set; }
         public List<ScriptPatch> ScriptPatches { get; set; }
         public ComponentAction Action { get; set; }
         public bool IsSelected { get; set; }
+        public ChangeSet PlannedChangeSet { get; set; }
+
+        public override string ToString()
+        {
+            if (string.IsNullOrEmpty(SchemaName)) return DisplayName ?? string.Empty;
+            if (string.IsNullOrEmpty(DisplayName)) return SchemaName;
+            return string.Format("{0} ({1})", DisplayName, SchemaName);
+        }
 
         public FormLayoutPlan EnsureDefaultFormLayout(IEnumerable<TablePlan> otherTables = null, string prefix = "dxc")
         {

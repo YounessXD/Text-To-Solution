@@ -82,6 +82,17 @@
     <Compile Include="Forms\SettingsDialog.cs">
       <SubType>Form</SubType>
     </Compile>
+    <Compile Include="AppCode\Models\Modification\ModificationRequest.cs" />
+    <Compile Include="AppCode\Models\Modification\Contracts\MainFormContracts.cs" />
+    <Compile Include="AppCode\Models\Modification\ChangeSet.cs" />
+    <Compile Include="AppCode\Services\Modification\ModificationValidator.cs" />
+    <Compile Include="AppCode\Services\Modification\DiffEngine.cs" />
+    <Compile Include="AppCode\Services\Modification\ScopePromptBuilder.cs" />
+    <Compile Include="Forms\DiffPreviewDialog.cs">
+      <SubType>Form</SubType>
+    </Compile>
+    <Compile Include="Tests\DiffEngineTests.cs" />
+    <Compile Include="Tests\XmlPatcherTests.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />
     <Compile Include="TextToSolutionControl.cs">
       <SubType>UserControl</SubType>

@@ -8,8 +8,13 @@ using Microsoft.Xrm.Sdk.Messages;
 using Microsoft.Xrm.Sdk.Metadata;
 using Microsoft.Xrm.Sdk.Query;
 using Microsoft.Crm.Sdk.Messages;
+using System.Threading.Tasks;
 using DataverseAI.TextToSolution.AppCode.Models;
+using DataverseAI.TextToSolution.AppCode.Models.Modification;
+using DataverseAI.TextToSolution.AppCode.Models.Modification.Contracts;
+using DataverseAI.TextToSolution.AppCode.Services.Modification;
 using DataverseAI.TextToSolution.AppCode.Helpers;
+using ChangeType = DataverseAI.TextToSolution.AppCode.Models.Modification.ChangeType;
 
 namespace DataverseAI.TextToSolution.AppCode.Services
 {
@@ -1935,6 +1940,475 @@ namespace DataverseAI.TextToSolution.AppCode.Services
             }
         }
 
+        public bool ApplyMainFormChangeSetToXml(XDocument doc, ChangeSet changeSet, TablePlan table, SolutionPlan plan)
+        {
+            if (doc == null || changeSet == null || changeSet.Changes == null || changeSet.Changes.Count == 0) return false;
+            bool modified = false;
+            string langCode = _baseLanguageCode.ToString();
+
+            foreach (var change in changeSet.Changes)
+            {
+                if (change == null) continue;
+
+                // 1. CREATE TAB
+                if (change.Type == ChangeType.CreateTab)
+                {
+                    var tabContract = change.Metadata as FormTabContract;
+                    string tabName = !string.IsNullOrWhiteSpace(change.TargetElement) ? change.TargetElement.Trim() : ("tab_" + Guid.NewGuid().ToString("N").Substring(0, 8));
+                    string tabLabel = (tabContract != null && !string.IsNullOrWhiteSpace(tabContract.DisplayName)) ? tabContract.DisplayName.Trim() : tabName;
+
+                    var existingTab = FindTabElement(doc, tabName);
+                    if (existingTab == null)
+                    {
+                        var tabsContainer = doc.Descendants("tabs").FirstOrDefault();
+                        if (tabsContainer == null)
+                        {
+                            tabsContainer = new XElement("tabs");
+                            if (doc.Root != null) doc.Root.Add(tabsContainer);
+                        }
+
+                        var newTab = new XElement("tab",
+                            new XAttribute("name", tabName),
+                            new XAttribute("verticallayout", "true"),
+                            new XAttribute("id", "{" + Guid.NewGuid().ToString() + "}"),
+                            new XAttribute("IsUserDefined", "0"),
+                            new XElement("labels",
+                                new XElement("label",
+                                    new XAttribute("description", tabLabel),
+                                    new XAttribute("languagecode", langCode)
+                                )
+                            ),
+                            new XElement("columns",
+                                new XElement("column",
+                                    new XAttribute("width", "100%"),
+                                    new XElement("sections")
+                                )
+                            )
+                        );
+                        tabsContainer.Add(newTab);
+                        modified = true;
+                    }
+                }
+                // 2. CREATE SECTION
+                else if (change.Type == ChangeType.CreateSection)
+                {
+                    var secContract = change.Metadata as FormSectionContract;
+                    string secName = !string.IsNullOrWhiteSpace(change.TargetElement) ? change.TargetElement.Trim() : ("sec_" + Guid.NewGuid().ToString("N").Substring(0, 8));
+                    string secLabel = (secContract != null && !string.IsNullOrWhiteSpace(secContract.DisplayName)) ? secContract.DisplayName.Trim() : secName;
+                    int cols = (secContract != null && secContract.Columns > 0) ? secContract.Columns : 1;
+                    if (cols > 4) cols = 4;
+
+                    var existingSec = FindSectionElement(doc, secName);
+                    if (existingSec == null)
+                    {
+                        var targetTab = doc.Descendants("tab").FirstOrDefault();
+                        var sectionsContainer = targetTab != null ? targetTab.Descendants("sections").FirstOrDefault() : null;
+                        if (sectionsContainer != null)
+                        {
+                            var newSec = new XElement("section",
+                                new XAttribute("name", secName),
+                                new XAttribute("showlabel", "true"),
+                                new XAttribute("showbar", "false"),
+                                new XAttribute("columns", cols.ToString()),
+                                new XAttribute("id", "{" + Guid.NewGuid().ToString() + "}"),
+                                new XAttribute("IsUserDefined", "0"),
+                                new XElement("labels",
+                                    new XElement("label",
+                                        new XAttribute("description", secLabel),
+                                        new XAttribute("languagecode", langCode)
+                                    )
+                                ),
+                                new XElement("rows")
+                            );
+                            sectionsContainer.Add(newSec);
+                            modified = true;
+                        }
+                    }
+                }
+                // 3. UPDATE SECTION COLUMNS
+                else if (change.Type == ChangeType.UpdateSectionColumns)
+                {
+                    string secIdentifier = change.TargetElement;
+                    var secElem = FindSectionElement(doc, secIdentifier);
+                    if (secElem != null && change.Metadata is int)
+                    {
+                        int newCols = (int)change.Metadata;
+                        if (newCols > 0 && newCols <= 4)
+                        {
+                            secElem.SetAttributeValue("columns", newCols.ToString());
+                            modified = true;
+                        }
+                    }
+                }
+                // 4. PLACE ROW / MOVE FIELD
+                else if (change.Type == ChangeType.PlaceRow || change.Type == ChangeType.MoveField)
+                {
+                    var rowFields = change.Metadata as List<string>;
+                    if (rowFields == null && !string.IsNullOrWhiteSpace(change.TargetElement))
+                    {
+                        rowFields = change.TargetElement.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries)
+                            .Select(s => s.Trim()).ToList();
+                    }
+
+                    if (rowFields != null && rowFields.Count > 0)
+                    {
+                        // Find target section: prioritize explicit change.TargetSection, fallback to description matching
+                        XElement targetSecElem = null;
+                        if (!string.IsNullOrWhiteSpace(change.TargetSection))
+                        {
+                            targetSecElem = FindSectionElement(doc, change.TargetSection);
+                        }
+
+                        if (targetSecElem == null && !string.IsNullOrWhiteSpace(change.Description))
+                        {
+                            foreach (var s in doc.Descendants("section"))
+                            {
+                                string sName = (string)s.Attribute("name");
+                                string sDesc = "";
+                                var lbl = s.Descendants("label").FirstOrDefault();
+                                if (lbl != null) sDesc = (string)lbl.Attribute("description");
+
+                                if ((!string.IsNullOrEmpty(sName) && change.Description.IndexOf(sName, StringComparison.OrdinalIgnoreCase) >= 0) ||
+                                    (!string.IsNullOrEmpty(sDesc) && change.Description.IndexOf(sDesc, StringComparison.OrdinalIgnoreCase) >= 0))
+                                {
+                                    targetSecElem = s;
+                                    break;
+                                }
+                            }
+                        }
+
+                        if (targetSecElem == null)
+                        {
+                            targetSecElem = doc.Descendants("section").FirstOrDefault();
+                        }
+
+                        if (targetSecElem != null)
+                        {
+                            var rowsElem = targetSecElem.Element("rows");
+                            if (rowsElem == null)
+                            {
+                                rowsElem = new XElement("rows");
+                                targetSecElem.Add(rowsElem);
+                            }
+
+                            int secCols = 1;
+                            int.TryParse((string)targetSecElem.Attribute("columns"), out secCols);
+                            if (secCols < 1) secCols = 1;
+
+                            var newRowElem = new XElement("row");
+                            foreach (var fName in rowFields)
+                            {
+                                string fClean = fName.ToLowerInvariant().Trim();
+                                var existingCell = doc.Descendants("cell")
+                                    .FirstOrDefault(c => c.Descendants("control")
+                                        .Any(ctrl => string.Equals((string)ctrl.Attribute("datafieldname"), fClean, StringComparison.OrdinalIgnoreCase) ||
+                                                     string.Equals((string)ctrl.Attribute("id"), fClean, StringComparison.OrdinalIgnoreCase)));
+
+                                if (existingCell != null)
+                                {
+                                    var oldRow = existingCell.Parent;
+                                    existingCell.Remove();
+                                    if (oldRow != null)
+                                    {
+                                        if (!oldRow.Elements("cell").Any(c => !string.Equals((string)c.Attribute("userspacer"), "true", StringComparison.OrdinalIgnoreCase)))
+                                        {
+                                            oldRow.Remove();
+                                        }
+                                        else
+                                        {
+                                            var oldSec = oldRow.Ancestors("section").FirstOrDefault();
+                                            int oldCols = 1;
+                                            if (oldSec != null) int.TryParse((string)oldSec.Attribute("columns"), out oldCols);
+                                            if (oldCols < 1) oldCols = 1;
+                                            while (oldRow.Elements("cell").Count() < oldCols)
+                                            {
+                                                oldRow.Add(BuildEmptyCellXml());
+                                            }
+                                        }
+                                    }
+                                    existingCell.SetAttributeValue("colspan", "1");
+                                    newRowElem.Add(existingCell);
+                                }
+                                else
+                                {
+                                    string fDisplay = fClean;
+                                    string fType = "Text";
+                                    if (table != null && table.Attributes != null)
+                                    {
+                                        var aMatch = table.Attributes.FirstOrDefault(a => string.Equals(a.SchemaName, fClean, StringComparison.OrdinalIgnoreCase));
+                                        if (aMatch != null)
+                                        {
+                                            fDisplay = aMatch.DisplayName;
+                                            fType = aMatch.DataType;
+                                        }
+                                    }
+                                    newRowElem.Add(BuildCellXml(fClean, fDisplay, fType));
+                                }
+                            }
+
+                            while (newRowElem.Elements("cell").Count() < secCols)
+                            {
+                                newRowElem.Add(BuildEmptyCellXml());
+                            }
+
+                            rowsElem.Add(newRowElem);
+                            modified = true;
+                        }
+                    }
+                }
+                // 5. REMOVE FIELD
+                else if (change.Type == ChangeType.RemoveField)
+                {
+                    string targetField = (change.TargetElement ?? "").ToLowerInvariant().Trim();
+                    var targetCell = doc.Descendants("cell")
+                        .FirstOrDefault(c => c.Descendants("control")
+                            .Any(ctrl => string.Equals((string)ctrl.Attribute("datafieldname"), targetField, StringComparison.OrdinalIgnoreCase) ||
+                                         string.Equals((string)ctrl.Attribute("id"), targetField, StringComparison.OrdinalIgnoreCase)));
+
+                    if (targetCell != null)
+                    {
+                        var parentRow = targetCell.Parent;
+                        targetCell.Remove();
+                        if (parentRow != null)
+                        {
+                            if (!parentRow.Elements("cell").Any(c => !string.Equals((string)c.Attribute("userspacer"), "true", StringComparison.OrdinalIgnoreCase)))
+                            {
+                                parentRow.Remove();
+                            }
+                            else
+                            {
+                                var sec = parentRow.Ancestors("section").FirstOrDefault();
+                                int secCols = 1;
+                                if (sec != null) int.TryParse((string)sec.Attribute("columns"), out secCols);
+                                if (secCols < 1) secCols = 1;
+                                while (parentRow.Elements("cell").Count() < secCols)
+                                {
+                                    parentRow.Add(BuildEmptyCellXml());
+                                }
+                            }
+                        }
+                        modified = true;
+                    }
+                }
+                // 6. CREATE SUBGRID
+                else if (change.Type == ChangeType.CreateSubgrid)
+                {
+                    var sg = change.Metadata as FormSubgridContract;
+                    if (sg != null)
+                    {
+                        XElement targetSecElem = null;
+                        if (!string.IsNullOrWhiteSpace(change.TargetSection))
+                        {
+                            targetSecElem = FindSectionElement(doc, change.TargetSection);
+                        }
+
+                        if (targetSecElem == null && !string.IsNullOrWhiteSpace(change.Description))
+                        {
+                            foreach (var s in doc.Descendants("section"))
+                            {
+                                string sName = (string)s.Attribute("name");
+                                string sDesc = "";
+                                var lbl = s.Descendants("label").FirstOrDefault();
+                                if (lbl != null) sDesc = (string)lbl.Attribute("description");
+
+                                if ((!string.IsNullOrEmpty(sName) && change.Description.IndexOf(sName, StringComparison.OrdinalIgnoreCase) >= 0) ||
+                                    (!string.IsNullOrEmpty(sDesc) && change.Description.IndexOf(sDesc, StringComparison.OrdinalIgnoreCase) >= 0))
+                                {
+                                    targetSecElem = s;
+                                    break;
+                                }
+                            }
+                        }
+
+                        if (targetSecElem == null)
+                        {
+                            targetSecElem = doc.Descendants("section").FirstOrDefault();
+                        }
+
+                        if (targetSecElem != null)
+                        {
+                            var rowsElem = targetSecElem.Element("rows");
+                            if (rowsElem == null)
+                            {
+                                rowsElem = new XElement("rows");
+                                targetSecElem.Add(rowsElem);
+                            }
+
+                            string targetEntity = !string.IsNullOrWhiteSpace(sg.TargetEntity) ? sg.TargetEntity.ToLowerInvariant().Trim() : "";
+                            string viewId = GetDefaultViewIdForEntity(targetEntity);
+                            if (string.IsNullOrWhiteSpace(viewId)) viewId = "{00000000-0000-0000-0000-000000000000}";
+                            string subgridId = !string.IsNullOrWhiteSpace(sg.Name) ? sg.Name : ("subgrid_" + targetEntity);
+                            string subTitle = !string.IsNullOrWhiteSpace(sg.Label) ? sg.Label : targetEntity;
+                            string lookupField = !string.IsNullOrWhiteSpace(sg.RelationshipName) ? sg.RelationshipName : (table.SchemaName + "id");
+
+                            var subCell = BuildSubgridCellXml(subgridId, subTitle, table.SchemaName, targetEntity, lookupField, viewId, plan);
+                            int secCols = 1;
+                            int.TryParse((string)targetSecElem.Attribute("columns"), out secCols);
+                            if (secCols > 1)
+                            {
+                                subCell.SetAttributeValue("colspan", secCols.ToString());
+                            }
+                            rowsElem.Add(new XElement("row", subCell));
+                            modified = true;
+                        }
+                    }
+                }
+            }
+
+            return modified;
+        }
+
+        private static int GetOptionSetValue(Entity entity, string attributeName)
+        {
+            if (entity != null && entity.Contains(attributeName))
+            {
+                var osv = entity.GetAttributeValue<OptionSetValue>(attributeName);
+                if (osv != null) return osv.Value;
+            }
+            return -1;
+        }
+
+        public async Task<bool> DeployMainFormChangeSetAsync(
+            TablePlan table,
+            ChangeSet changeSet,
+            SolutionPlan plan,
+            Action<string> statusCallback = null)
+        {
+            if (table == null) throw new ArgumentNullException("table");
+            if (changeSet == null || changeSet.Changes == null || changeSet.Changes.Count == 0) return true;
+
+            return await Task.Run(() =>
+            {
+                string tableLogical = table.SchemaName.ToLowerInvariant().Trim();
+
+                // 1. Create any new attributes first
+                var newAttrChanges = changeSet.Changes.Where(c => c.Type == ChangeType.CreateAttribute).ToList();
+                foreach (var ac in newAttrChanges)
+                {
+                    var na = ac.Metadata as NewAttributeContract;
+                    if (na != null)
+                    {
+                        if (statusCallback != null) statusCallback(string.Format("Creating new column '{0}' on '{1}'...", na.DisplayName, table.DisplayName));
+
+                        var attrPlan = new AttributePlan
+                        {
+                            SchemaName = na.LogicalName,
+                            DisplayName = na.DisplayName,
+                            DataType = na.DataType,
+                            IsRequired = na.IsRequired,
+                            ChoiceOptions = na.ChoiceOptions != null ? na.ChoiceOptions : new List<string>(),
+                            LookupTargetTable = na.LookupTargetEntity,
+                            Action = ComponentAction.Create
+                        };
+
+                        try
+                        {
+                            var metadata = BuildAttributeMetadata(attrPlan);
+                            _service.Execute(new CreateAttributeRequest
+                            {
+                                EntityName = tableLogical,
+                                Attribute = metadata
+                            });
+                            Log(string.Format("Created column '{0}' ({1}) on '{2}'.", na.DisplayName, na.LogicalName, table.DisplayName), LogLevel.Success);
+                            if (table.Attributes == null) table.Attributes = new List<AttributePlan>();
+                            if (!table.Attributes.Any(a => string.Equals(a.SchemaName, na.LogicalName, StringComparison.OrdinalIgnoreCase)))
+                            {
+                                table.Attributes.Add(attrPlan);
+                            }
+                        }
+                        catch (Exception attrEx)
+                        {
+                            Log(string.Format("Notice creating column '{0}': {1}", na.LogicalName, attrEx.Message), LogLevel.Warning);
+                        }
+                    }
+                }
+
+                // 2. Query live systemform (with versionnumber for concurrency check)
+                if (statusCallback != null) statusCallback(string.Format("Fetching live main form for '{0}'...", table.DisplayName));
+                var formQ = new QueryExpression("systemform")
+                {
+                    ColumnSet = new ColumnSet("formid", "name", "formxml", "type", "versionnumber"),
+                    Criteria = new FilterExpression
+                    {
+                        Conditions =
+                        {
+                            new ConditionExpression("objecttypecode", ConditionOperator.Equal, tableLogical)
+                        }
+                    }
+                };
+                var formResults = _service.RetrieveMultiple(formQ);
+                if (formResults.Entities.Count == 0)
+                {
+                    throw new InvalidOperationException(string.Format("No systemform found for entity '{0}'.", tableLogical));
+                }
+
+                Entity formEntity = null;
+                foreach (var f in formResults.Entities)
+                {
+                    if (GetOptionSetValue(f, "type") == 2)
+                    {
+                        formEntity = f;
+                        break;
+                    }
+                }
+                if (formEntity == null) formEntity = formResults.Entities[0];
+
+                // Concurrency verification: check if form version changed in Dataverse after planning
+                if (table.BaselineFormVersion.HasValue && formEntity.Contains("versionnumber"))
+                {
+                    long currentVersion = formEntity.GetAttributeValue<long>("versionnumber");
+                    if (currentVersion != table.BaselineFormVersion.Value)
+                    {
+                        throw new InvalidOperationException(string.Format(
+                            "Concurrency Conflict: The main form for table '{0}' was modified in Dataverse (version changed from {1} to {2} since planning). Deployment aborted to prevent overwriting concurrent changes.",
+                            table.DisplayName,
+                            table.BaselineFormVersion.Value,
+                            currentVersion));
+                    }
+                }
+
+                string rawXml = formEntity.GetAttributeValue<string>("formxml");
+                if (string.IsNullOrWhiteSpace(rawXml))
+                {
+                    throw new InvalidOperationException("Live form XML is empty.");
+                }
+
+                var doc = XDocument.Parse(rawXml);
+
+                // 3. Surgically apply ChangeSet to XML
+                if (statusCallback != null) statusCallback(string.Format("Applying {0} surgical modification(s) to form XML...", changeSet.Count));
+                bool modified = ApplyMainFormChangeSetToXml(doc, changeSet, table, plan);
+
+                if (modified)
+                {
+                    var updateForm = new Entity("systemform") { Id = formEntity.Id };
+                    updateForm["formxml"] = doc.ToString(SaveOptions.DisableFormatting);
+                    _service.Update(updateForm);
+
+                    // Publish entity XML (targeting ONLY this entity, fail on error)
+                    if (statusCallback != null) statusCallback(string.Format("Publishing entity '{0}' customizations...", table.DisplayName));
+                    try
+                    {
+                        var pubReq = new PublishXmlRequest
+                        {
+                            ParameterXml = string.Format("<importexportxml><entities><entity>{0}</entity></entities></importexportxml>", tableLogical)
+                        };
+                        _service.Execute(pubReq);
+                    }
+                    catch (Exception pubEx)
+                    {
+                        Log(string.Format("Failed publishing customizations for '{0}': {1}", table.DisplayName, pubEx.Message), LogLevel.Error);
+                        throw new InvalidOperationException(string.Format("Failed to publish customizations for entity '{0}': {1}", table.DisplayName, pubEx.Message), pubEx);
+                    }
+
+                    Log(string.Format("Surgically deployed {0} planned change(s) to '{1}' main form without wiping existing sections.",
+                        changeSet.Count, table.DisplayName), LogLevel.Success);
+                }
+
+                return true;
+            });
+        }
+
         private bool ApplyFormOperationsToXml(XDocument doc, List<FormOperation> operations, TablePlan table, SolutionPlan plan)
         {
             if (doc == null || operations == null || operations.Count == 0) return false;
@@ -2373,19 +2847,28 @@ namespace DataverseAI.TextToSolution.AppCode.Services
         {
             if (container == null || string.IsNullOrWhiteSpace(tabIdentifier)) return null;
             string target = tabIdentifier.Trim();
+            string normTarget = DiffEngine.NormalizeForMatching(target);
 
             return container.Descendants("tab").FirstOrDefault(t =>
             {
                 string name = (string)t.Attribute("name");
-                if (!string.IsNullOrEmpty(name) && string.Equals(name, target, StringComparison.OrdinalIgnoreCase))
-                    return true;
+                if (!string.IsNullOrEmpty(name))
+                {
+                    if (string.Equals(name, target, StringComparison.OrdinalIgnoreCase)) return true;
+                    if (!string.IsNullOrEmpty(normTarget) && DiffEngine.NormalizeForMatching(name) == normTarget) return true;
+                }
 
                 var lbl = t.Descendants("label").FirstOrDefault();
                 if (lbl != null)
                 {
                     string desc = (string)lbl.Attribute("description");
-                    if (!string.IsNullOrEmpty(desc) && (string.Equals(desc, target, StringComparison.OrdinalIgnoreCase) || desc.IndexOf(target, StringComparison.OrdinalIgnoreCase) >= 0))
-                        return true;
+                    if (!string.IsNullOrEmpty(desc))
+                    {
+                        if (string.Equals(desc, target, StringComparison.OrdinalIgnoreCase) || desc.IndexOf(target, StringComparison.OrdinalIgnoreCase) >= 0)
+                            return true;
+                        if (!string.IsNullOrEmpty(normTarget) && DiffEngine.NormalizeForMatching(desc) == normTarget)
+                            return true;
+                    }
                 }
                 return false;
             });
@@ -2452,19 +2935,28 @@ namespace DataverseAI.TextToSolution.AppCode.Services
         {
             if (container == null || string.IsNullOrWhiteSpace(sectionIdentifier)) return null;
             string target = sectionIdentifier.Trim();
+            string normTarget = DiffEngine.NormalizeForMatching(target);
 
             return container.Descendants("section").FirstOrDefault(s =>
             {
                 string name = (string)s.Attribute("name");
-                if (!string.IsNullOrEmpty(name) && string.Equals(name, target, StringComparison.OrdinalIgnoreCase))
-                    return true;
+                if (!string.IsNullOrEmpty(name))
+                {
+                    if (string.Equals(name, target, StringComparison.OrdinalIgnoreCase)) return true;
+                    if (!string.IsNullOrEmpty(normTarget) && DiffEngine.NormalizeForMatching(name) == normTarget) return true;
+                }
 
                 var lbl = s.Descendants("label").FirstOrDefault();
                 if (lbl != null)
                 {
                     string desc = (string)lbl.Attribute("description");
-                    if (!string.IsNullOrEmpty(desc) && (string.Equals(desc, target, StringComparison.OrdinalIgnoreCase) || desc.IndexOf(target, StringComparison.OrdinalIgnoreCase) >= 0))
-                        return true;
+                    if (!string.IsNullOrEmpty(desc))
+                    {
+                        if (string.Equals(desc, target, StringComparison.OrdinalIgnoreCase) || desc.IndexOf(target, StringComparison.OrdinalIgnoreCase) >= 0)
+                            return true;
+                        if (!string.IsNullOrEmpty(normTarget) && DiffEngine.NormalizeForMatching(desc) == normTarget)
+                            return true;
+                    }
                 }
                 return false;
             });
@@ -2836,6 +3328,8 @@ namespace DataverseAI.TextToSolution.AppCode.Services
             {
                 return _viewIdCache[key];
             }
+
+            if (_service == null) return "{00000000-0000-0000-0000-000000000000}";
 
             try
             {
