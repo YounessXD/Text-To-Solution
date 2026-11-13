@@ -3312,6 +3312,13 @@ namespace DataverseAI.TextToSolution.AppCode.Services
             if (_service == null || changeSet == null || changeSet.Changes == null) return false;
 
             var ruleChanges = changeSet.Changes.Where(c =>
+                c.Type == ChangeType.UpsertBusinessRule ||
+                c.Type == ChangeType.DeleteBusinessRule ||
+                c.Type == ChangeType.AddFieldLockRule ||
+                c.Type == ChangeType.AddFieldRequirementRule ||
+                c.Type == ChangeType.AddSetFieldValueRule ||
+                c.Type == ChangeType.AddCalculatedFieldRule ||
+                c.Type == ChangeType.AddErrorNotificationRule ||
                 c.Type == ChangeType.AddFieldVisibilityRule ||
                 c.Type == ChangeType.AddSectionVisibilityRule ||
                 c.Type == ChangeType.AddDynamicOptionFilterRule ||
@@ -3321,24 +3328,75 @@ namespace DataverseAI.TextToSolution.AppCode.Services
 
             if (ruleChanges.Count == 0) return false;
 
-            if (statusCallback != null) statusCallback("Synthesizing & deploying Client API JavaScript rules...");
+            if (statusCallback != null) statusCallback("Synthesizing & deploying Business Rules & Client API logic...");
 
-            string scriptName = tableLogical.StartsWith(pfx + "_", StringComparison.OrdinalIgnoreCase)
-                ? tableLogical + "_scripts.js"
-                : string.Format("{0}_{1}_scripts.js", pfx, tableLogical);
+            string scriptName = (table.ClientScripts != null && table.ClientScripts.Count > 0 && !string.IsNullOrWhiteSpace(table.ClientScripts[0].ScriptName))
+                ? table.ClientScripts[0].ScriptName
+                : (tableLogical.StartsWith(pfx + "_", StringComparison.OrdinalIgnoreCase)
+                    ? tableLogical + "_scripts.js"
+                    : string.Format("{0}_{1}_scripts.js", pfx, tableLogical));
 
             var patches = new List<ScriptPatch>();
             var eventsToBind = new List<Tuple<string, string, string>>(); // eventType, functionName, fieldLogical
+            var functionsToUnbind = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            if (table.BusinessRules == null) table.BusinessRules = new List<BusinessRulePlan>();
 
             foreach (var rc in ruleChanges)
             {
-                var op = rc.Metadata as AtomicOperationContract;
-                if (op == null) continue;
+                var op = rc.Metadata as AtomicOperationContract ?? new AtomicOperationContract { Target = rc.TargetElement };
 
-                if (rc.Type == ChangeType.AddFieldVisibilityRule)
+                if (rc.Type == ChangeType.UpsertBusinessRule ||
+                    rc.Type == ChangeType.AddFieldLockRule ||
+                    rc.Type == ChangeType.AddFieldRequirementRule ||
+                    rc.Type == ChangeType.AddSetFieldValueRule ||
+                    rc.Type == ChangeType.AddCalculatedFieldRule ||
+                    rc.Type == ChangeType.AddErrorNotificationRule)
+                {
+                    string fnName;
+                    List<string> trigFields;
+                    BusinessRulePlan brPlan;
+                    string jsBody = DataverseAtomicArsenal.SynthesizeBusinessRuleJs(table, op, out fnName, out trigFields, out brPlan);
+
+                    // Unbind any previous handlers for this rule function before re-binding updated trigger fields
+                    functionsToUnbind.Add(fnName);
+
+                    patches.Add(new ScriptPatch { Action = "update_function", FunctionName = fnName, NewCode = jsBody });
+                    eventsToBind.Add(Tuple.Create("onload", fnName, ""));
+                    if (trigFields != null)
+                    {
+                        foreach (var tf in trigFields)
+                        {
+                            if (!string.IsNullOrWhiteSpace(tf))
+                            {
+                                eventsToBind.Add(Tuple.Create("onchange", fnName, tf));
+                            }
+                        }
+                    }
+
+                    if (brPlan != null)
+                    {
+                        table.BusinessRules.RemoveAll(r => string.Equals(r.RuleId, fnName, StringComparison.OrdinalIgnoreCase));
+                        table.BusinessRules.Add(brPlan);
+                    }
+                }
+                else if (rc.Type == ChangeType.DeleteBusinessRule)
+                {
+                    string fnName = !string.IsNullOrWhiteSpace(op.RuleId)
+                        ? op.RuleId.Trim()
+                        : (!string.IsNullOrWhiteSpace(op.FunctionName) ? op.FunctionName.Trim() : rc.TargetElement);
+                    if (!string.IsNullOrWhiteSpace(fnName))
+                    {
+                        functionsToUnbind.Add(fnName);
+                        patches.Add(new ScriptPatch { Action = "delete_function", FunctionName = fnName });
+                        table.BusinessRules.RemoveAll(r => string.Equals(r.RuleId, fnName, StringComparison.OrdinalIgnoreCase));
+                    }
+                }
+                else if (rc.Type == ChangeType.AddFieldVisibilityRule)
                 {
                     string fnName, trigField;
                     string jsBody = DataverseAtomicArsenal.SynthesizeFieldVisibilityRuleJs(table, op, out fnName, out trigField);
+                    functionsToUnbind.Add(fnName);
                     patches.Add(new ScriptPatch { Action = "update_function", FunctionName = fnName, NewCode = jsBody });
                     eventsToBind.Add(Tuple.Create("onload", fnName, ""));
                     if (!string.IsNullOrWhiteSpace(trigField))
@@ -3350,6 +3408,7 @@ namespace DataverseAI.TextToSolution.AppCode.Services
                 {
                     string fnName, trigField;
                     string jsBody = DataverseAtomicArsenal.SynthesizeSectionOrTabVisibilityRuleJs(table, op, out fnName, out trigField);
+                    functionsToUnbind.Add(fnName);
                     patches.Add(new ScriptPatch { Action = "update_function", FunctionName = fnName, NewCode = jsBody });
                     eventsToBind.Add(Tuple.Create("onload", fnName, ""));
                     if (!string.IsNullOrWhiteSpace(trigField))
@@ -3361,6 +3420,7 @@ namespace DataverseAI.TextToSolution.AppCode.Services
                 {
                     string fnName, trigField;
                     string jsBody = DataverseAtomicArsenal.SynthesizeDynamicOptionFilterRuleJs(table, op, out fnName, out trigField);
+                    functionsToUnbind.Add(fnName);
                     patches.Add(new ScriptPatch { Action = "update_function", FunctionName = fnName, NewCode = jsBody });
                     eventsToBind.Add(Tuple.Create("onload", fnName, ""));
                     if (!string.IsNullOrWhiteSpace(trigField))
@@ -3372,6 +3432,7 @@ namespace DataverseAI.TextToSolution.AppCode.Services
                 {
                     string fnName, targetField;
                     string jsBody = DataverseAtomicArsenal.SynthesizeFieldValidationRuleJs(table, op, out fnName, out targetField);
+                    functionsToUnbind.Add(fnName);
                     patches.Add(new ScriptPatch { Action = "update_function", FunctionName = fnName, NewCode = jsBody });
                     if (!string.IsNullOrWhiteSpace(targetField))
                     {
@@ -3392,7 +3453,9 @@ namespace DataverseAI.TextToSolution.AppCode.Services
                     string fnName = !string.IsNullOrWhiteSpace(op.FunctionName) ? op.FunctionName.Trim() : rc.TargetElement;
                     if (!string.IsNullOrWhiteSpace(fnName))
                     {
+                        functionsToUnbind.Add(fnName);
                         patches.Add(new ScriptPatch { Action = "delete_function", FunctionName = fnName });
+                        table.BusinessRules.RemoveAll(r => string.Equals(r.RuleId, fnName, StringComparison.OrdinalIgnoreCase));
                     }
                 }
             }
@@ -3430,6 +3493,19 @@ namespace DataverseAI.TextToSolution.AppCode.Services
             }
 
             bool boundAny = false;
+            if (doc != null && functionsToUnbind.Count > 0)
+            {
+                var oldHandlers = doc.Descendants()
+                    .Where(e => e.Name.LocalName.Equals("Handler", StringComparison.OrdinalIgnoreCase) &&
+                                functionsToUnbind.Contains(((string)e.Attribute("functionName") ?? "").Trim()))
+                    .ToList();
+                foreach (var h in oldHandlers)
+                {
+                    h.Remove();
+                    boundAny = true;
+                }
+            }
+
             foreach (var ev in eventsToBind)
             {
                 BindSingleEventHandlerInFormXml(doc, scriptName, ev.Item1, ev.Item2, ev.Item3);

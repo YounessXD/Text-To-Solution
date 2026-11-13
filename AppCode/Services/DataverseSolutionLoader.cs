@@ -8,6 +8,7 @@ using Microsoft.Xrm.Sdk.Messages;
 using Microsoft.Xrm.Sdk.Metadata;
 using Microsoft.Xrm.Sdk.Query;
 using DataverseAI.TextToSolution.AppCode.Models;
+using DataverseAI.TextToSolution.AppCode.Services.Modification;
 
 namespace DataverseAI.TextToSolution.AppCode.Services
 {
@@ -456,6 +457,9 @@ namespace DataverseAI.TextToSolution.AppCode.Services
             // 4. SavedQuery Public Views (List View Columns)
             QueryAndParseViews(table);
 
+            // 5. Active Business Rules & Process Flows
+            QueryAndParseBusinessRules(table);
+
             return table;
         }
 
@@ -464,6 +468,7 @@ namespace DataverseAI.TextToSolution.AppCode.Services
             if (table == null) return;
             QueryAndParseMainForm(table, null);
             QueryAndParseViews(table);
+            QueryAndParseBusinessRules(table);
         }
 
         private void QueryAndParseMainForm(
@@ -660,25 +665,63 @@ namespace DataverseAI.TextToSolution.AppCode.Services
                     }
                 }
 
-                // Associate scripts with table
-                foreach (var libName in linkedLibraries)
+                // Associate scripts with table (fetch live if webResourcesMap was not pre-loaded, e.g. during RefreshMainForm)
+                if (webResourcesMap == null && linkedLibraries.Count > 0 && _service != null)
                 {
-                    if (webResourcesMap.ContainsKey(libName))
+                    webResourcesMap = new Dictionary<string, ClientScriptPlan>(StringComparer.OrdinalIgnoreCase);
+                    try
                     {
-                        var matchedScript = webResourcesMap[libName];
-                        var copy = new ClientScriptPlan
+                        var wrQ = new QueryExpression("webresource")
                         {
-                            ScriptName = matchedScript.ScriptName,
-                            DisplayName = matchedScript.DisplayName,
-                            Description = matchedScript.Description,
-                            TargetTable = table.SchemaName,
-                            JavaScriptCode = matchedScript.JavaScriptCode,
-                            BaselineJavaScriptCode = matchedScript.BaselineJavaScriptCode ?? matchedScript.JavaScriptCode,
-                            Action = ComponentAction.Unchanged
+                            ColumnSet = new ColumnSet("webresourceid", "name", "displayname", "description", "content", "webresourcetype")
                         };
+                        wrQ.Criteria.AddCondition("name", ConditionOperator.In, linkedLibraries.Cast<object>().ToArray());
+                        var wrRes = _service.RetrieveMultiple(wrQ);
+                        foreach (var wr in wrRes.Entities)
+                        {
+                            string wrName = wr.GetAttributeValue<string>("name") ?? string.Empty;
+                            string b64 = wr.GetAttributeValue<string>("content");
+                            string js = string.Empty;
+                            if (!string.IsNullOrEmpty(b64))
+                            {
+                                try { js = Encoding.UTF8.GetString(Convert.FromBase64String(b64)); } catch { }
+                            }
+                            webResourcesMap[wrName] = new ClientScriptPlan
+                            {
+                                ScriptName = wrName,
+                                DisplayName = wr.GetAttributeValue<string>("displayname") ?? wrName,
+                                Description = wr.GetAttributeValue<string>("description") ?? string.Empty,
+                                JavaScriptCode = js,
+                                BaselineJavaScriptCode = js,
+                                Action = ComponentAction.Unchanged
+                            };
+                        }
+                    }
+                    catch { }
+                }
 
-                        copy.EventHandlers.AddRange(eventHandlers);
-                        table.ClientScripts.Add(copy);
+                if (webResourcesMap != null)
+                {
+                    table.ClientScripts = new List<ClientScriptPlan>();
+                    foreach (var libName in linkedLibraries)
+                    {
+                        if (webResourcesMap.ContainsKey(libName))
+                        {
+                            var matchedScript = webResourcesMap[libName];
+                            var copy = new ClientScriptPlan
+                            {
+                                ScriptName = matchedScript.ScriptName,
+                                DisplayName = matchedScript.DisplayName,
+                                Description = matchedScript.Description,
+                                TargetTable = table.SchemaName,
+                                JavaScriptCode = matchedScript.JavaScriptCode,
+                                BaselineJavaScriptCode = matchedScript.BaselineJavaScriptCode ?? matchedScript.JavaScriptCode,
+                                Action = ComponentAction.Unchanged
+                            };
+
+                            copy.EventHandlers.AddRange(eventHandlers);
+                            table.ClientScripts.Add(copy);
+                        }
                     }
                 }
             }
@@ -686,6 +729,58 @@ namespace DataverseAI.TextToSolution.AppCode.Services
             {
                 Log(string.Format("Notice parsing form XML for table '{0}': {1}", table.DisplayName, ex.Message), LogLevel.Warning);
             }
+        }
+
+        private void QueryAndParseBusinessRules(TablePlan table)
+        {
+            if (table == null) return;
+            try
+            {
+                var rules = DataverseAtomicArsenal.ExtractBusinessRulesFromScripts(table);
+
+                if (_service != null && !string.IsNullOrWhiteSpace(table.SchemaName))
+                {
+                    try
+                    {
+                        var wfQ = new QueryExpression("workflow")
+                        {
+                            ColumnSet = new ColumnSet("workflowid", "name", "description", "category", "statecode", "primaryentity")
+                        };
+                        wfQ.Criteria.AddCondition("primaryentity", ConditionOperator.Equal, table.SchemaName.ToLowerInvariant().Trim());
+                        wfQ.Criteria.AddCondition("type", ConditionOperator.Equal, 1); // 1 = Definition
+                        var catFilter = new FilterExpression(LogicalOperator.Or);
+                        catFilter.AddCondition("category", ConditionOperator.Equal, 2); // 2 = Business Rule (PBL)
+                        catFilter.AddCondition("category", ConditionOperator.Equal, 4); // 4 = Business Process Flow
+                        wfQ.Criteria.AddFilter(catFilter);
+
+                        var wfResults = _service.RetrieveMultiple(wfQ);
+                        foreach (var wf in wfResults.Entities)
+                        {
+                            string wfName = wf.GetAttributeValue<string>("name") ?? "Business Rule";
+                            string wfDesc = wf.GetAttributeValue<string>("description") ?? "";
+                            int cat = GetOptionSetValue(wf, "category");
+                            if (!rules.Any(r => string.Equals(r.Name, wfName, StringComparison.OrdinalIgnoreCase)))
+                            {
+                                rules.Add(new BusinessRulePlan
+                                {
+                                    RuleId = "wf_" + wf.Id.ToString("N").Substring(0, 8),
+                                    Name = wfName,
+                                    Description = !string.IsNullOrWhiteSpace(wfDesc)
+                                        ? wfDesc
+                                        : (cat == 4 ? "Active Business Process Flow (BPF)" : "Active Dataverse Business Rule (PBL)"),
+                                    IsNativeWorkflow = true,
+                                    WorkflowId = wf.Id,
+                                    Action = ComponentAction.Unchanged
+                                });
+                            }
+                        }
+                    }
+                    catch { }
+                }
+
+                table.BusinessRules = rules;
+            }
+            catch { }
         }
 
         private void QueryAndParseViews(TablePlan table)

@@ -432,6 +432,37 @@ namespace DataverseAI.TextToSolution.AppCode.Models
         public string NewCode { get; set; }
     }
 
+    public class BusinessRulePlan
+    {
+        public BusinessRulePlan()
+        {
+            RuleId = string.Empty;
+            Name = string.Empty;
+            Description = string.Empty;
+            LogicalOperator = "and";
+            TriggerFields = new List<string>();
+            ConditionsSummary = string.Empty;
+            ThenActionsSummary = string.Empty;
+            ElseActionsSummary = string.Empty;
+            RawMetaJson = string.Empty;
+            IsNativeWorkflow = false;
+            Action = ComponentAction.Unchanged;
+        }
+
+        public string RuleId { get; set; }
+        public string Name { get; set; }
+        public string Description { get; set; }
+        public string LogicalOperator { get; set; }
+        public List<string> TriggerFields { get; set; }
+        public string ConditionsSummary { get; set; }
+        public string ThenActionsSummary { get; set; }
+        public string ElseActionsSummary { get; set; }
+        public string RawMetaJson { get; set; }
+        public bool IsNativeWorkflow { get; set; }
+        public Guid? WorkflowId { get; set; }
+        public ComponentAction Action { get; set; }
+    }
+
     public class TablePlan
     {
         public TablePlan()
@@ -445,6 +476,7 @@ namespace DataverseAI.TextToSolution.AppCode.Models
             Attributes = new List<AttributePlan>();
             Relationships = new List<RelationshipPlan>();
             ClientScripts = new List<ClientScriptPlan>();
+            BusinessRules = new List<BusinessRulePlan>();
             ViewColumns = new List<string>();
             FormLayout = new FormLayoutPlan();
             FormOperations = new List<FormOperation>();
@@ -462,6 +494,7 @@ namespace DataverseAI.TextToSolution.AppCode.Models
         public List<AttributePlan> Attributes { get; set; }
         public List<RelationshipPlan> Relationships { get; set; }
         public List<ClientScriptPlan> ClientScripts { get; set; }
+        public List<BusinessRulePlan> BusinessRules { get; set; }
         public List<string> ViewColumns { get; set; }
         public FormLayoutPlan FormLayout { get; set; }
         public string BaselineFormXml { get; set; }

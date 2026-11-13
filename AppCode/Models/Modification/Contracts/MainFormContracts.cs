@@ -228,7 +228,14 @@ namespace DataverseAI.TextToSolution.AppCode.Models.Modification.Contracts
             EndDate = string.Empty;
             LogicalGroup = "and";
             ViewName = string.Empty;
+            RuleId = string.Empty;
+            RuleName = string.Empty;
+            Formula = string.Empty;
+            ValueToSet = string.Empty;
             Conditions = new List<ViewFilterConditionContract>();
+            RuleConditions = new List<BusinessRuleConditionContract>();
+            ThenActions = new List<BusinessRuleActionContract>();
+            ElseActions = new List<BusinessRuleActionContract>();
             Records = new List<Dictionary<string, object>>();
         }
 
@@ -381,6 +388,116 @@ namespace DataverseAI.TextToSolution.AppCode.Models.Modification.Contracts
 
         [JsonProperty("conditions")]
         public List<ViewFilterConditionContract> Conditions { get; set; }
+
+        [JsonProperty("ruleId")]
+        public string RuleId { get; set; }
+
+        [JsonProperty("ruleName")]
+        public string RuleName { get; set; }
+
+        [JsonProperty("formula")]
+        public string Formula { get; set; }
+
+        [JsonProperty("valueToSet")]
+        public string ValueToSet { get; set; }
+
+        [JsonProperty("ruleConditions")]
+        public List<BusinessRuleConditionContract> RuleConditions { get; set; }
+
+        [JsonProperty("thenActions")]
+        public List<BusinessRuleActionContract> ThenActions { get; set; }
+
+        [JsonProperty("elseActions")]
+        public List<BusinessRuleActionContract> ElseActions { get; set; }
+    }
+
+    public class BusinessRuleConditionContract
+    {
+        public BusinessRuleConditionContract()
+        {
+            Field = string.Empty;
+            Operator = "eq";
+            Value = string.Empty;
+            Values = new List<string>();
+        }
+
+        [JsonProperty("field")]
+        public string Field { get; set; }
+
+        [JsonProperty("attribute")]
+        public string AttributeAlias
+        {
+            get { return Field; }
+            set { if (string.IsNullOrWhiteSpace(Field)) Field = value; }
+        }
+
+        [JsonProperty("operator")]
+        public string Operator { get; set; }
+
+        [JsonProperty("value")]
+        public string Value { get; set; }
+
+        [JsonProperty("values")]
+        public List<string> Values { get; set; }
+    }
+
+    public class BusinessRuleActionContract
+    {
+        public BusinessRuleActionContract()
+        {
+            ActionType = string.Empty;
+            Target = string.Empty;
+            Targets = new List<string>();
+            Value = string.Empty;
+            Formula = string.Empty;
+            Options = new List<string>();
+            NotificationLevel = "ERROR";
+        }
+
+        [JsonProperty("actionType")]
+        public string ActionType { get; set; }
+
+        [JsonProperty("action")]
+        public string ActionAlias
+        {
+            get { return ActionType; }
+            set { if (string.IsNullOrWhiteSpace(ActionType)) ActionType = value; }
+        }
+
+        [JsonProperty("target")]
+        public string Target { get; set; }
+
+        [JsonProperty("field")]
+        public string FieldAlias
+        {
+            get { return Target; }
+            set { if (string.IsNullOrWhiteSpace(Target)) Target = value; }
+        }
+
+        [JsonProperty("targets")]
+        public List<string> Targets { get; set; }
+
+        [JsonProperty("fields")]
+        public List<string> FieldsAlias
+        {
+            get { return Targets; }
+            set { if (Targets == null || Targets.Count == 0) Targets = value ?? new List<string>(); }
+        }
+
+        [JsonProperty("value")]
+        public string Value { get; set; }
+
+        [JsonProperty("formula")]
+        public string Formula { get; set; }
+
+        [JsonProperty("options")]
+        public List<string> Options { get; set; }
+
+        [JsonProperty("clearValueWhenHidden")]
+        public bool? ClearValueWhenHidden { get; set; }
+
+        [JsonProperty("notificationLevel")]
+        public string NotificationLevel { get; set; }
     }
 
     public class ViewFilterConditionContract

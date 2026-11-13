@@ -5,6 +5,7 @@ using System.Linq;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
+using Newtonsoft.Json;
 using DataverseAI.TextToSolution.AppCode.Models;
 using DataverseAI.TextToSolution.AppCode.Models.Modification.Contracts;
 
@@ -1608,6 +1609,779 @@ namespace DataverseAI.TextToSolution.AppCode.Services.Modification
                    fetchOp == "this-week" || fetchOp == "last-week" || fetchOp == "next-week" ||
                    fetchOp == "this-month" || fetchOp == "last-month" || fetchOp == "next-month" ||
                    fetchOp == "this-year" || fetchOp == "last-year" || fetchOp == "next-year";
+        }
+
+        // =========================================================================================
+        // FULL COMPOSITE BUSINESS RULE & PROCESS ENGINE (CREATE, MODIFY, UPDATE, DELETE, INTROSPECT)
+        // Supports IF [AND/OR Conditions] THEN [Show/Hide Field/Section/Tab, Lock/Unlock, Require/Optional,
+        // Set Value, Clear Value, Calculate Formula, Filter Options, Show/Clear Error/Banner] ELSE [Auto-Reverse / Custom]
+        // =========================================================================================
+
+        public static string SynthesizeBusinessRuleJs(
+            TablePlan table,
+            AtomicOperationContract rawOp,
+            out string functionName,
+            out List<string> triggerFields,
+            out BusinessRulePlan rulePlan)
+        {
+            triggerFields = new List<string>();
+            var op = NormalizeToBusinessRuleContract(table, rawOp);
+
+            string rawRuleId = !string.IsNullOrWhiteSpace(op.RuleId)
+                ? op.RuleId.Trim()
+                : (!string.IsNullOrWhiteSpace(op.FunctionName) ? op.FunctionName.Trim() : null);
+
+            if (string.IsNullOrWhiteSpace(rawRuleId))
+            {
+                string firstTrigger = (op.RuleConditions != null && op.RuleConditions.Count > 0 && !string.IsNullOrWhiteSpace(op.RuleConditions[0].Field))
+                    ? SanitizeIdentifier(op.RuleConditions[0].Field)
+                    : "always";
+                string firstTarget = (op.ThenActions != null && op.ThenActions.Count > 0 && !string.IsNullOrWhiteSpace(op.ThenActions[0].Target))
+                    ? SanitizeIdentifier(op.ThenActions[0].Target)
+                    : "rule";
+                rawRuleId = string.Format("br_{0}_on_{1}", firstTarget, firstTrigger);
+            }
+            if (!rawRuleId.StartsWith("br_", StringComparison.OrdinalIgnoreCase) &&
+                !rawRuleId.StartsWith("rule_", StringComparison.OrdinalIgnoreCase))
+            {
+                rawRuleId = "br_" + SanitizeIdentifier(rawRuleId);
+            }
+
+            functionName = SanitizeIdentifier(rawRuleId);
+            string ruleDisplayName = !string.IsNullOrWhiteSpace(op.RuleName)
+                ? op.RuleName.Trim()
+                : (!string.IsNullOrWhiteSpace(op.DisplayName) ? op.DisplayName.Trim() : functionName);
+
+            string logicalOp = (!string.IsNullOrWhiteSpace(op.LogicalGroup) &&
+                                op.LogicalGroup.Trim().Equals("or", StringComparison.OrdinalIgnoreCase))
+                ? "or"
+                : "and";
+
+            // Collect all trigger fields from conditions and formula placeholders
+            if (op.RuleConditions != null)
+            {
+                foreach (var cond in op.RuleConditions)
+                {
+                    if (cond == null || string.IsNullOrWhiteSpace(cond.Field)) continue;
+                    string resolvedField = ResolveFieldLogicalName(table, cond.Field);
+                    cond.Field = resolvedField;
+                    if (!string.IsNullOrWhiteSpace(resolvedField) && !triggerFields.Contains(resolvedField, StringComparer.OrdinalIgnoreCase))
+                    {
+                        triggerFields.Add(resolvedField);
+                    }
+                }
+            }
+
+            // Resolve targets and extract formula trigger fields in ThenActions and ElseActions
+            var allActions = new List<BusinessRuleActionContract>();
+            if (op.ThenActions != null) allActions.AddRange(op.ThenActions);
+            if (op.ElseActions != null) allActions.AddRange(op.ElseActions);
+
+            foreach (var act in allActions)
+            {
+                if (act == null) continue;
+                string aType = (act.ActionType ?? "").Trim().ToLowerInvariant();
+                bool isSectionOrTab = aType.Contains("section") || aType.Contains("tab");
+                if (!isSectionOrTab)
+                {
+                    if (!string.IsNullOrWhiteSpace(act.Target))
+                        act.Target = ResolveFieldLogicalName(table, act.Target);
+                    if (act.Targets != null && act.Targets.Count > 0)
+                    {
+                        act.Targets = act.Targets
+                            .Select(t => ResolveFieldLogicalName(table, t))
+                            .Where(t => !string.IsNullOrWhiteSpace(t))
+                            .ToList();
+                    }
+                }
+
+                if (!string.IsNullOrWhiteSpace(act.Formula))
+                {
+                    foreach (Match m in Regex.Matches(act.Formula, @"\{([a-zA-Z0-9_]+)\}"))
+                    {
+                        string fRef = ResolveFieldLogicalName(table, m.Groups[1].Value);
+                        if (!string.IsNullOrWhiteSpace(fRef) && !triggerFields.Contains(fRef, StringComparer.OrdinalIgnoreCase))
+                        {
+                            triggerFields.Add(fRef);
+                        }
+                    }
+                }
+            }
+
+            // Auto-synthesize inverse ElseActions for any reversible ThenActions not already covered in ElseActions
+            var effectiveElseActions = SynthesizeAutoReverseElseActions(op.ThenActions, op.ElseActions);
+
+            // Build human-readable summaries and embedded metadata JSON for full round-trip introspection & modification
+            string condSummary = BuildConditionsSummary(op.RuleConditions, logicalOp);
+            string thenSummary = BuildActionsSummary(op.ThenActions);
+            string elseSummary = BuildActionsSummary(effectiveElseActions);
+
+            var metaObj = new Dictionary<string, object>
+            {
+                { "ruleId", functionName },
+                { "name", ruleDisplayName },
+                { "logicalOperator", logicalOp },
+                { "triggerFields", triggerFields },
+                { "conditionsSummary", condSummary },
+                { "thenActionsSummary", thenSummary },
+                { "elseActionsSummary", elseSummary },
+                { "ruleConditions", op.RuleConditions ?? new List<BusinessRuleConditionContract>() },
+                { "thenActions", op.ThenActions ?? new List<BusinessRuleActionContract>() },
+                { "elseActions", effectiveElseActions }
+            };
+            string metaJson = JsonConvert.SerializeObject(metaObj, Formatting.None);
+
+            rulePlan = new BusinessRulePlan
+            {
+                RuleId = functionName,
+                Name = ruleDisplayName,
+                Description = string.Format("WHEN {0} THEN [{1}]{2}",
+                    condSummary,
+                    thenSummary,
+                    !string.IsNullOrWhiteSpace(elseSummary) ? (" ELSE [" + elseSummary + "]") : ""),
+                LogicalOperator = logicalOp,
+                TriggerFields = new List<string>(triggerFields),
+                ConditionsSummary = condSummary,
+                ThenActionsSummary = thenSummary,
+                ElseActionsSummary = elseSummary,
+                RawMetaJson = metaJson,
+                Action = ComponentAction.Update
+            };
+
+            // Emit executable Dataverse Client API JavaScript function
+            var sb = new StringBuilder();
+            sb.AppendLine(string.Format("function {0}(executionContext) {{", functionName));
+            sb.AppendLine("    // @BR_META:" + metaJson);
+            sb.AppendLine("    try {");
+            sb.AppendLine("        var formContext = executionContext && executionContext.getFormContext ? executionContext.getFormContext() : Xrm.Page;");
+            sb.AppendLine("        if (!formContext || typeof formContext.getAttribute !== 'function') return;");
+            sb.AppendLine("        var __getFieldVal = function(fld) {");
+            sb.AppendLine("            var a = formContext.getAttribute(fld);");
+            sb.AppendLine("            return a ? a.getValue() : null;");
+            sb.AppendLine("        };");
+            sb.AppendLine("        var __getFieldText = function(fld) {");
+            sb.AppendLine("            var a = formContext.getAttribute(fld);");
+            sb.AppendLine("            if (!a) return '';");
+            sb.AppendLine("            var v = a.getValue();");
+            sb.AppendLine("            if (typeof a.getText === 'function' && a.getText() !== null && a.getText() !== undefined) return String(a.getText());");
+            sb.AppendLine("            if (Array.isArray(v) && v.length > 0 && v[0].name) return String(v[0].name);");
+            sb.AppendLine("            return v !== null && v !== undefined ? String(v) : '';");
+            sb.AppendLine("        };");
+            sb.AppendLine("        var __matchSingle = function(fld, op, expectedArr) {");
+            sb.AppendLine("            var rawVal = __getFieldVal(fld);");
+            sb.AppendLine("            var txtVal = __getFieldText(fld).trim().toLowerCase();");
+            sb.AppendLine("            var rawStr = (rawVal !== null && rawVal !== undefined) ? String(rawVal).trim().toLowerCase() : '';");
+            sb.AppendLine("            if (op === 'not-null' || op === 'not_empty' || op === 'filled') {");
+            sb.AppendLine("                return rawVal !== null && rawVal !== undefined && rawStr !== '';");
+            sb.AppendLine("            }");
+            sb.AppendLine("            if (op === 'null' || op === 'empty' || op === 'is-null') {");
+            sb.AppendLine("                return rawVal === null || rawVal === undefined || rawStr === '';");
+            sb.AppendLine("            }");
+            sb.AppendLine("            var firstExp = expectedArr.length > 0 ? String(expectedArr[0]).trim() : '';");
+            sb.AppendLine("            var numRaw = Number(rawVal);");
+            sb.AppendLine("            var numExp = Number(firstExp);");
+            sb.AppendLine("            if (op === 'gt' || op === '>') return rawVal !== null && !isNaN(numRaw) && !isNaN(numExp) && numRaw > numExp;");
+            sb.AppendLine("            if (op === 'ge' || op === '>=') return rawVal !== null && !isNaN(numRaw) && !isNaN(numExp) && numRaw >= numExp;");
+            sb.AppendLine("            if (op === 'lt' || op === '<') return rawVal !== null && !isNaN(numRaw) && !isNaN(numExp) && numRaw < numExp;");
+            sb.AppendLine("            if (op === 'le' || op === '<=') return rawVal !== null && !isNaN(numRaw) && !isNaN(numExp) && numRaw <= numExp;");
+            sb.AppendLine("            if (op === 'contains' || op === 'like') {");
+            sb.AppendLine("                var needle = firstExp.toLowerCase();");
+            sb.AppendLine("                return txtVal.indexOf(needle) >= 0 || rawStr.indexOf(needle) >= 0;");
+            sb.AppendLine("            }");
+            sb.AppendLine("            if (op === 'begins-with' || op === 'startswith') {");
+            sb.AppendLine("                var prefix = firstExp.toLowerCase();");
+            sb.AppendLine("                return txtVal.indexOf(prefix) === 0 || rawStr.indexOf(prefix) === 0;");
+            sb.AppendLine("            }");
+            sb.AppendLine("            var matchedAny = expectedArr.some(function(item) {");
+            sb.AppendLine("                var low = String(item).trim().toLowerCase();");
+            sb.AppendLine("                if ((low === 'true' || low === 'oui' || low === '1') && rawVal === true) return true;");
+            sb.AppendLine("                if ((low === 'false' || low === 'non' || low === '0') && rawVal === false) return true;");
+            sb.AppendLine("                return txtVal === low || rawStr === low;");
+            sb.AppendLine("            });");
+            sb.AppendLine("            if (op === 'ne' || op === 'not-in' || op === 'not_in' || op === 'not_equals' || op === '!=') return !matchedAny;");
+            sb.AppendLine("            return matchedAny;");
+            sb.AppendLine("        };");
+
+            string jsCondExpr = BuildJsConditionExpression(op.RuleConditions, logicalOp);
+            sb.AppendLine(string.Format("        var isRuleMatch = {0};", jsCondExpr));
+            sb.AppendLine("        if (isRuleMatch) {");
+            BuildJsActionStatements(sb, table, op.ThenActions, "            ");
+            sb.AppendLine("        } else {");
+            BuildJsActionStatements(sb, table, effectiveElseActions, "            ");
+            sb.AppendLine("        }");
+            sb.AppendLine(string.Format("    }} catch (e) {{ console.error('Business rule {0} error:', e); }}", EscapeJsString(functionName)));
+            sb.AppendLine("}");
+
+            return sb.ToString();
+        }
+
+        private static AtomicOperationContract NormalizeToBusinessRuleContract(TablePlan table, AtomicOperationContract rawOp)
+        {
+            if (rawOp == null) return new AtomicOperationContract();
+            var op = new AtomicOperationContract
+            {
+                Op = rawOp.Op,
+                RuleId = rawOp.RuleId,
+                RuleName = rawOp.RuleName,
+                FunctionName = rawOp.FunctionName,
+                DisplayName = rawOp.DisplayName,
+                Description = rawOp.Description,
+                LogicalGroup = !string.IsNullOrWhiteSpace(rawOp.LogicalGroup) ? rawOp.LogicalGroup : "and",
+                RuleConditions = rawOp.RuleConditions != null ? new List<BusinessRuleConditionContract>(rawOp.RuleConditions) : new List<BusinessRuleConditionContract>(),
+                ThenActions = rawOp.ThenActions != null ? new List<BusinessRuleActionContract>(rawOp.ThenActions) : new List<BusinessRuleActionContract>(),
+                ElseActions = rawOp.ElseActions != null ? new List<BusinessRuleActionContract>(rawOp.ElseActions) : new List<BusinessRuleActionContract>()
+            };
+
+            // If TriggerField was passed at top level and RuleConditions is empty, convert TriggerField/TriggerValues into a RuleCondition
+            if (op.RuleConditions.Count == 0 && !string.IsNullOrWhiteSpace(rawOp.TriggerField))
+            {
+                var vals = new List<string>();
+                if (rawOp.TriggerValues != null && rawOp.TriggerValues.Count > 0) vals.AddRange(rawOp.TriggerValues);
+                else if (!string.IsNullOrWhiteSpace(rawOp.FilterValue)) vals.Add(rawOp.FilterValue);
+
+                string condOp = !string.IsNullOrWhiteSpace(rawOp.FilterOperator)
+                    ? rawOp.FilterOperator
+                    : (!string.IsNullOrWhiteSpace(rawOp.OperatorType) ? rawOp.OperatorType : (vals.Count > 0 ? "in" : "not-null"));
+
+                op.RuleConditions.Add(new BusinessRuleConditionContract
+                {
+                    Field = rawOp.TriggerField,
+                    Operator = condOp,
+                    Value = vals.Count == 1 ? vals[0] : string.Empty,
+                    Values = vals
+                });
+            }
+
+            // Also support ViewFilterConditionContract in rawOp.Conditions if AI populated "conditions" instead of "ruleConditions"
+            if (op.RuleConditions.Count == 0 && rawOp.Conditions != null && rawOp.Conditions.Count > 0)
+            {
+                foreach (var vc in rawOp.Conditions)
+                {
+                    if (vc == null || string.IsNullOrWhiteSpace(vc.Attribute)) continue;
+                    var vals = vc.Values != null ? new List<string>(vc.Values) : new List<string>();
+                    if (!string.IsNullOrWhiteSpace(vc.Value) && !vals.Contains(vc.Value)) vals.Add(vc.Value);
+                    op.RuleConditions.Add(new BusinessRuleConditionContract
+                    {
+                        Field = vc.Attribute,
+                        Operator = !string.IsNullOrWhiteSpace(vc.Operator) ? vc.Operator : "eq",
+                        Value = vc.Value,
+                        Values = vals
+                    });
+                }
+            }
+
+            // If ThenActions is empty, synthesize ThenActions from specialized top-level op properties
+            string actName = (rawOp.Op ?? "").Trim().ToLowerInvariant();
+            if (op.ThenActions.Count == 0)
+            {
+                var targets = new List<string>();
+                if (!string.IsNullOrWhiteSpace(rawOp.Target)) targets.Add(rawOp.Target);
+                if (rawOp.Fields != null)
+                {
+                    foreach (var f in rawOp.Fields)
+                    {
+                        if (!string.IsNullOrWhiteSpace(f) && !targets.Contains(f)) targets.Add(f);
+                    }
+                }
+
+                if (actName.Contains("lock") || actName.Contains("readonly") || actName.Contains("disabled"))
+                {
+                    bool lockIt = !rawOp.Disabled.HasValue || rawOp.Disabled.Value;
+                    op.ThenActions.Add(new BusinessRuleActionContract
+                    {
+                        ActionType = lockIt ? "lock_field" : "unlock_field",
+                        Target = rawOp.Target,
+                        Targets = targets
+                    });
+                }
+                else if (actName.Contains("require"))
+                {
+                    bool reqIt = !rawOp.Required.HasValue || rawOp.Required.Value;
+                    op.ThenActions.Add(new BusinessRuleActionContract
+                    {
+                        ActionType = reqIt ? "set_required" : "set_optional",
+                        Target = rawOp.Target,
+                        Targets = targets
+                    });
+                }
+                else if (actName.Contains("calc") || actName.Contains("formula") || !string.IsNullOrWhiteSpace(rawOp.Formula))
+                {
+                    op.ThenActions.Add(new BusinessRuleActionContract
+                    {
+                        ActionType = "calculate_field",
+                        Target = rawOp.Target,
+                        Formula = rawOp.Formula ?? rawOp.ValueToSet
+                    });
+                }
+                else if (actName.Contains("set_field_value") || actName.Contains("set_value") || !string.IsNullOrWhiteSpace(rawOp.ValueToSet))
+                {
+                    op.ThenActions.Add(new BusinessRuleActionContract
+                    {
+                        ActionType = "set_field_value",
+                        Target = rawOp.Target,
+                        Targets = targets,
+                        Value = rawOp.ValueToSet ?? rawOp.FilterValue
+                    });
+                }
+                else if (actName.Contains("error") || actName.Contains("notification"))
+                {
+                    op.ThenActions.Add(new BusinessRuleActionContract
+                    {
+                        ActionType = "show_error",
+                        Target = rawOp.Target,
+                        Targets = targets,
+                        Value = !string.IsNullOrWhiteSpace(rawOp.ErrorMessage) ? rawOp.ErrorMessage : rawOp.ValueToSet
+                    });
+                }
+                else if (actName.Contains("section") || actName.Contains("tab"))
+                {
+                    bool show = rawOp.Visible.HasValue ? rawOp.Visible.Value : false;
+                    if (!string.IsNullOrWhiteSpace(rawOp.Section) && !targets.Contains(rawOp.Section)) targets.Add(rawOp.Section);
+                    if (!string.IsNullOrWhiteSpace(rawOp.Tab) && !targets.Contains(rawOp.Tab)) targets.Add(rawOp.Tab);
+                    op.ThenActions.Add(new BusinessRuleActionContract
+                    {
+                        ActionType = show ? "show_section" : "hide_section",
+                        Target = rawOp.Section ?? rawOp.Tab ?? rawOp.Target,
+                        Targets = targets
+                    });
+                }
+                else if (actName.Contains("option") && rawOp.Options != null && rawOp.Options.Count > 0)
+                {
+                    op.ThenActions.Add(new BusinessRuleActionContract
+                    {
+                        ActionType = string.Equals(rawOp.OperatorType, "keep_only", StringComparison.OrdinalIgnoreCase)
+                            ? "keep_only_options"
+                            : "remove_options",
+                        Target = rawOp.Target,
+                        Options = rawOp.Options
+                    });
+                }
+                else if (rawOp.Visible.HasValue || actName.Contains("visib") || actName.Contains("show") || actName.Contains("hide"))
+                {
+                    bool show = rawOp.Visible.HasValue ? rawOp.Visible.Value : !actName.Contains("hide");
+                    op.ThenActions.Add(new BusinessRuleActionContract
+                    {
+                        ActionType = show ? "show_field" : "hide_field",
+                        Target = rawOp.Target,
+                        Targets = targets,
+                        ClearValueWhenHidden = rawOp.ClearValueWhenHidden ?? true
+                    });
+                }
+            }
+
+            return op;
+        }
+
+        private static string BuildJsConditionExpression(List<BusinessRuleConditionContract> conditions, string logicalOp)
+        {
+            if (conditions == null || conditions.Count == 0)
+                return "true";
+
+            var parts = new List<string>();
+            foreach (var c in conditions)
+            {
+                if (c == null || string.IsNullOrWhiteSpace(c.Field)) continue;
+                string op = !string.IsNullOrWhiteSpace(c.Operator) ? c.Operator.Trim().ToLowerInvariant() : "eq";
+                var vals = new List<string>();
+                if (c.Values != null && c.Values.Count > 0) vals.AddRange(c.Values.Where(v => v != null));
+                if (!string.IsNullOrWhiteSpace(c.Value) && !vals.Contains(c.Value)) vals.Add(c.Value);
+
+                string jsArr = "[" + string.Join(", ", vals.Select(v => "'" + EscapeJsString(v.Trim()) + "'")) + "]";
+                parts.Add(string.Format("__matchSingle('{0}', '{1}', {2})",
+                    EscapeJsString(c.Field),
+                    EscapeJsString(op),
+                    jsArr));
+            }
+
+            if (parts.Count == 0) return "true";
+            string joiner = string.Equals(logicalOp, "or", StringComparison.OrdinalIgnoreCase) ? " || " : " && ";
+            return "(" + string.Join(joiner, parts) + ")";
+        }
+
+        private static List<BusinessRuleActionContract> SynthesizeAutoReverseElseActions(
+            List<BusinessRuleActionContract> thenActions,
+            List<BusinessRuleActionContract> explicitElseActions)
+        {
+            var result = new List<BusinessRuleActionContract>();
+            if (explicitElseActions != null && explicitElseActions.Count > 0)
+            {
+                result.AddRange(explicitElseActions);
+            }
+
+            if (thenActions == null || thenActions.Count == 0)
+                return result;
+
+            var coveredTargets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var ea in result)
+            {
+                if (ea == null) continue;
+                if (!string.IsNullOrWhiteSpace(ea.Target)) coveredTargets.Add(ea.ActionType + ":" + ea.Target);
+                if (ea.Targets != null)
+                {
+                    foreach (var t in ea.Targets) coveredTargets.Add(ea.ActionType + ":" + t);
+                }
+            }
+
+            foreach (var ta in thenActions)
+            {
+                if (ta == null || string.IsNullOrWhiteSpace(ta.ActionType)) continue;
+                string type = ta.ActionType.Trim().ToLowerInvariant();
+                string inverseType = null;
+
+                if (type == "show_field" || type == "show") inverseType = "hide_field";
+                else if (type == "hide_field" || type == "hide") inverseType = "show_field";
+                else if (type == "lock_field" || type == "lock" || type == "disable_field") inverseType = "unlock_field";
+                else if (type == "unlock_field" || type == "unlock" || type == "enable_field") inverseType = "lock_field";
+                else if (type == "set_required" || type == "require_field" || type == "required") inverseType = "set_optional";
+                else if (type == "set_optional" || type == "optional") inverseType = "set_required";
+                else if (type == "show_section") inverseType = "hide_section";
+                else if (type == "hide_section") inverseType = "show_section";
+                else if (type == "show_tab") inverseType = "hide_tab";
+                else if (type == "hide_tab") inverseType = "show_tab";
+                else if (type == "show_error" || type == "set_notification") inverseType = "clear_error";
+                else if (type == "show_form_notification") inverseType = "clear_form_notification";
+                else if (type == "remove_options" || type == "keep_only_options" || type == "filter_options") inverseType = "restore_options";
+
+                if (inverseType == null) continue;
+
+                // Only add auto-reverse if explicitElseActions didn't already define an action on the same target
+                string primaryTgt = ta.Target ?? (ta.Targets != null && ta.Targets.Count > 0 ? ta.Targets[0] : "");
+                bool alreadyHandled = result.Any(e =>
+                    string.Equals(e.Target, primaryTgt, StringComparison.OrdinalIgnoreCase) &&
+                    AreSameActionFamily(type, (e.ActionType ?? "").Trim().ToLowerInvariant()));
+
+                if (!alreadyHandled)
+                {
+                    result.Add(new BusinessRuleActionContract
+                    {
+                        ActionType = inverseType,
+                        Target = ta.Target,
+                        Targets = ta.Targets != null ? new List<string>(ta.Targets) : new List<string>(),
+                        ClearValueWhenHidden = ta.ClearValueWhenHidden ?? true
+                    });
+                }
+            }
+
+            return result;
+        }
+
+        private static bool AreSameActionFamily(string a, string b)
+        {
+            if (a.Contains("field") && (a.Contains("show") || a.Contains("hide")) && (b.Contains("show") || b.Contains("hide"))) return true;
+            if ((a.Contains("lock") || a.Contains("disable")) && (b.Contains("lock") || b.Contains("disable"))) return true;
+            if ((a.Contains("require") || a.Contains("optional")) && (b.Contains("require") || b.Contains("optional"))) return true;
+            if (a.Contains("section") && b.Contains("section")) return true;
+            if (a.Contains("tab") && b.Contains("tab")) return true;
+            if (a.Contains("error") && b.Contains("error")) return true;
+            if (a.Contains("option") && b.Contains("option")) return true;
+            return false;
+        }
+
+        private static void BuildJsActionStatements(
+            StringBuilder sb,
+            TablePlan table,
+            List<BusinessRuleActionContract> actions,
+            string indent)
+        {
+            if (actions == null || actions.Count == 0) return;
+
+            foreach (var act in actions)
+            {
+                if (act == null || string.IsNullOrWhiteSpace(act.ActionType)) continue;
+                string type = act.ActionType.Trim().ToLowerInvariant();
+
+                var targets = new List<string>();
+                if (!string.IsNullOrWhiteSpace(act.Target)) targets.Add(act.Target.Trim());
+                if (act.Targets != null)
+                {
+                    foreach (var t in act.Targets)
+                    {
+                        if (!string.IsNullOrWhiteSpace(t) && !targets.Contains(t.Trim(), StringComparer.OrdinalIgnoreCase))
+                            targets.Add(t.Trim());
+                    }
+                }
+
+                string jsTargets = "[" + string.Join(", ", targets.Select(t => "'" + EscapeJsString(t) + "'")) + "]";
+
+                if (type == "show_field" || type == "show" || type == "hide_field" || type == "hide")
+                {
+                    bool vis = type.StartsWith("show");
+                    bool clearOnHide = !vis && (!act.ClearValueWhenHidden.HasValue || act.ClearValueWhenHidden.Value);
+                    sb.AppendLine(string.Format("{0}{1}.forEach(function(fld) {{", indent, jsTargets));
+                    sb.AppendLine(string.Format("{0}    var c = formContext.getControl(fld); if (c && c.setVisible) c.setVisible({1});", indent, vis ? "true" : "false"));
+                    sb.AppendLine(string.Format("{0}    var a = formContext.getAttribute(fld);", indent));
+                    sb.AppendLine(string.Format("{0}    if (a && a.controls && a.controls.forEach) a.controls.forEach(function(ctrl) {{ if (ctrl && ctrl.setVisible) ctrl.setVisible({1}); }});", indent, vis ? "true" : "false"));
+                    if (clearOnHide)
+                    {
+                        sb.AppendLine(string.Format("{0}    if (a && a.getValue() !== null) a.setValue(null);", indent));
+                    }
+                    sb.AppendLine(string.Format("{0}}});", indent));
+                }
+                else if (type == "lock_field" || type == "lock" || type == "disable_field" ||
+                         type == "unlock_field" || type == "unlock" || type == "enable_field")
+                {
+                    bool disabled = type == "lock_field" || type == "lock" || type == "disable_field";
+                    sb.AppendLine(string.Format("{0}{1}.forEach(function(fld) {{", indent, jsTargets));
+                    sb.AppendLine(string.Format("{0}    var c = formContext.getControl(fld); if (c && c.setDisabled) c.setDisabled({1});", indent, disabled ? "true" : "false"));
+                    sb.AppendLine(string.Format("{0}    var a = formContext.getAttribute(fld);", indent));
+                    sb.AppendLine(string.Format("{0}    if (a && a.controls && a.controls.forEach) a.controls.forEach(function(ctrl) {{ if (ctrl && ctrl.setDisabled) ctrl.setDisabled({1}); }});", indent, disabled ? "true" : "false"));
+                    sb.AppendLine(string.Format("{0}}});", indent));
+                }
+                else if (type == "set_required" || type == "require_field" || type == "required" ||
+                         type == "set_optional" || type == "optional" || type == "set_recommended")
+                {
+                    string reqLevel = (type == "set_optional" || type == "optional")
+                        ? "none"
+                        : (type == "set_recommended" ? "recommended" : "required");
+                    sb.AppendLine(string.Format("{0}{1}.forEach(function(fld) {{", indent, jsTargets));
+                    sb.AppendLine(string.Format("{0}    var a = formContext.getAttribute(fld); if (a && a.setRequiredLevel) a.setRequiredLevel('{1}');", indent, reqLevel));
+                    sb.AppendLine(string.Format("{0}}});", indent));
+                }
+                else if (type == "clear_field_value" || type == "clear_value")
+                {
+                    sb.AppendLine(string.Format("{0}{1}.forEach(function(fld) {{", indent, jsTargets));
+                    sb.AppendLine(string.Format("{0}    var a = formContext.getAttribute(fld); if (a && a.getValue() !== null) a.setValue(null);", indent));
+                    sb.AppendLine(string.Format("{0}}});", indent));
+                }
+                else if (type == "set_field_value" || type == "set_value")
+                {
+                    string rawVal = act.Value ?? "";
+                    sb.AppendLine(string.Format("{0}{1}.forEach(function(fld) {{", indent, jsTargets));
+                    sb.AppendLine(string.Format("{0}    var a = formContext.getAttribute(fld); if (!a) return;", indent));
+                    sb.AppendLine(string.Format("{0}    var rawTargetVal = '{1}';", indent, EscapeJsString(rawVal)));
+                    sb.AppendLine(string.Format("{0}    if (rawTargetVal.toLowerCase() === 'today' || rawTargetVal.toLowerCase() === 'now') {{ a.setValue(new Date()); return; }}", indent));
+                    sb.AppendLine(string.Format("{0}    if (typeof a.getOptions === 'function') {{", indent));
+                    sb.AppendLine(string.Format("{0}        var opts = a.getOptions() || [];", indent));
+                    sb.AppendLine(string.Format("{0}        for (var i = 0; i < opts.length; i++) {{", indent));
+                    sb.AppendLine(string.Format("{0}            if (opts[i] && (String(opts[i].text).trim().toLowerCase() === rawTargetVal.trim().toLowerCase() || String(opts[i].value) === rawTargetVal.trim())) {{", indent));
+                    sb.AppendLine(string.Format("{0}                a.setValue(opts[i].value); return;", indent));
+                    sb.AppendLine(string.Format("{0}            }}", indent));
+                    sb.AppendLine(string.Format("{0}        }}", indent));
+                    sb.AppendLine(string.Format("{0}    }}", indent));
+                    sb.AppendLine(string.Format("{0}    var aType = typeof a.getAttributeType === 'function' ? a.getAttributeType() : '';", indent));
+                    sb.AppendLine(string.Format("{0}    if (aType === 'boolean') {{ a.setValue(rawTargetVal.toLowerCase() === 'true' || rawTargetVal.toLowerCase() === 'oui' || rawTargetVal === '1'); }}", indent));
+                    sb.AppendLine(string.Format("{0}    else if (aType === 'integer' || aType === 'decimal' || aType === 'double' || aType === 'money' || (!isNaN(Number(rawTargetVal)) && rawTargetVal.trim() !== '' && aType !== 'string' && aType !== 'memo')) {{ a.setValue(Number(rawTargetVal)); }}", indent));
+                    sb.AppendLine(string.Format("{0}    else {{ a.setValue(rawTargetVal); }}", indent));
+                    sb.AppendLine(string.Format("{0}}});", indent));
+                }
+                else if (type == "calculate_field" || type == "set_formula" || type == "calculate")
+                {
+                    string tgt = targets.Count > 0 ? targets[0] : act.Target;
+                    string expr = !string.IsNullOrWhiteSpace(act.Formula) ? act.Formula : (act.Value ?? "0");
+                    string jsExpr = Regex.Replace(expr, @"\{([a-zA-Z0-9_]+)\}", match =>
+                    {
+                        string fLogical = ResolveFieldLogicalName(table, match.Groups[1].Value);
+                        return string.Format("(Number(__getFieldVal('{0}')) || 0)", EscapeJsString(fLogical));
+                    });
+                    sb.AppendLine(string.Format("{0}var calcAttr = formContext.getAttribute('{1}');", indent, EscapeJsString(tgt)));
+                    sb.AppendLine(string.Format("{0}if (calcAttr) {{ var calcRes = ({1}); if (!isNaN(calcRes)) calcAttr.setValue(calcRes); }}", indent, jsExpr));
+                }
+                else if (type == "show_section" || type == "hide_section" || type == "show_tab" || type == "hide_tab")
+                {
+                    bool vis = type.StartsWith("show");
+                    sb.AppendLine(string.Format("{0}if (formContext.ui && formContext.ui.tabs) {{", indent));
+                    sb.AppendLine(string.Format("{0}    var allTabs = formContext.ui.tabs.get();", indent));
+                    sb.AppendLine(string.Format("{0}    {1}.forEach(function(tgt) {{", indent, jsTargets));
+                    sb.AppendLine(string.Format("{0}        var low = String(tgt).trim().toLowerCase();", indent));
+                    sb.AppendLine(string.Format("{0}        allTabs.forEach(function(tab) {{", indent));
+                    sb.AppendLine(string.Format("{0}            var tName = (tab.getName ? tab.getName() : '') || '';", indent));
+                    sb.AppendLine(string.Format("{0}            var tLabel = (tab.getLabel ? tab.getLabel() : '') || '';", indent));
+                    sb.AppendLine(string.Format("{0}            if (tName.toLowerCase() === low || tLabel.toLowerCase() === low) tab.setVisible({1});", indent, vis ? "true" : "false"));
+                    sb.AppendLine(string.Format("{0}            if (tab.sections && tab.sections.get) {{", indent));
+                    sb.AppendLine(string.Format("{0}                tab.sections.get().forEach(function(sec) {{", indent));
+                    sb.AppendLine(string.Format("{0}                    var sName = (sec.getName ? sec.getName() : '') || '';", indent));
+                    sb.AppendLine(string.Format("{0}                    var sLabel = (sec.getLabel ? sec.getLabel() : '') || '';", indent));
+                    sb.AppendLine(string.Format("{0}                    if (sName.toLowerCase() === low || sLabel.toLowerCase() === low) sec.setVisible({1});", indent, vis ? "true" : "false"));
+                    sb.AppendLine(string.Format("{0}                }});", indent));
+                    sb.AppendLine(string.Format("{0}            }}", indent));
+                    sb.AppendLine(string.Format("{0}        }});", indent));
+                    sb.AppendLine(string.Format("{0}    }});", indent));
+                    sb.AppendLine(string.Format("{0}}}", indent));
+                }
+                else if (type == "show_error" || type == "set_notification" || type == "clear_error" || type == "clear_notification")
+                {
+                    bool setErr = type == "show_error" || type == "set_notification";
+                    string msg = !string.IsNullOrWhiteSpace(act.Value) ? act.Value : "Business rule validation error.";
+                    sb.AppendLine(string.Format("{0}{1}.forEach(function(fld) {{", indent, jsTargets));
+                    sb.AppendLine(string.Format("{0}    var c = formContext.getControl(fld); if (!c) return;", indent));
+                    sb.AppendLine(string.Format("{0}    var nId = 'br_notif_' + fld;", indent));
+                    if (setErr)
+                        sb.AppendLine(string.Format("{0}    if (c.setNotification) c.setNotification('{1}', nId);", indent, EscapeJsString(msg)));
+                    else
+                        sb.AppendLine(string.Format("{0}    if (c.clearNotification) c.clearNotification(nId);", indent));
+                    sb.AppendLine(string.Format("{0}}});", indent));
+                }
+                else if (type == "show_form_notification" || type == "clear_form_notification")
+                {
+                    string nId = "br_form_banner_" + SanitizeIdentifier(act.Target ?? "global");
+                    if (type == "show_form_notification")
+                    {
+                        string msg = !string.IsNullOrWhiteSpace(act.Value) ? act.Value : "Important notice";
+                        string lvl = !string.IsNullOrWhiteSpace(act.NotificationLevel) ? act.NotificationLevel.ToUpperInvariant() : "WARNING";
+                        sb.AppendLine(string.Format("{0}if (formContext.ui && formContext.ui.setFormNotification) formContext.ui.setFormNotification('{1}', '{2}', '{3}');",
+                            indent, EscapeJsString(msg), EscapeJsString(lvl), EscapeJsString(nId)));
+                    }
+                    else
+                    {
+                        sb.AppendLine(string.Format("{0}if (formContext.ui && formContext.ui.clearFormNotification) formContext.ui.clearFormNotification('{1}');",
+                            indent, EscapeJsString(nId)));
+                    }
+                }
+                else if (type == "remove_options" || type == "keep_only_options" || type == "filter_options" || type == "restore_options")
+                {
+                    string tgt = targets.Count > 0 ? targets[0] : act.Target;
+                    string cacheKey = "__origOpts_" + SanitizeIdentifier(tgt);
+                    var opts = act.Options ?? new List<string>();
+                    string jsOpts = "[" + string.Join(", ", opts.Select(o => "'" + EscapeJsString(o.Trim()) + "'")) + "]";
+                    sb.AppendLine(string.Format("{0}var optAttr = formContext.getAttribute('{1}'); var optCtrl = formContext.getControl('{1}');", indent, EscapeJsString(tgt)));
+                    sb.AppendLine(string.Format("{0}if (optAttr && optCtrl && typeof optAttr.getOptions === 'function') {{", indent));
+                    sb.AppendLine(string.Format("{0}    if (!window.{1}) window.{1} = optAttr.getOptions();", indent, cacheKey));
+                    sb.AppendLine(string.Format("{0}    var curV = optAttr.getValue();", indent));
+                    sb.AppendLine(string.Format("{0}    if (optCtrl.clearOptions) {{ optCtrl.clearOptions(); (window.{1} || []).forEach(function(o) {{ if (o && o.text) optCtrl.addOption(o); }}); }}", indent, cacheKey));
+                    if (type != "restore_options")
+                    {
+                        bool keepOnly = type == "keep_only_options";
+                        sb.AppendLine(string.Format("{0}    var filterList = {1};", indent, jsOpts));
+                        sb.AppendLine(string.Format("{0}    (window.{1} || []).forEach(function(o) {{", indent, cacheKey));
+                        sb.AppendLine(string.Format("{0}        if (!o) return;", indent));
+                        sb.AppendLine(string.Format("{0}        var t = String(o.text || '').trim().toLowerCase(); var v = String(o.value || '').trim().toLowerCase();", indent));
+                        sb.AppendLine(string.Format("{0}        var inList = filterList.some(function(x) {{ var lx = String(x).trim().toLowerCase(); return lx === t || lx === v; }});", indent));
+                        sb.AppendLine(string.Format("{0}        if ({1}inList && optCtrl.removeOption) optCtrl.removeOption(o.value);", indent, keepOnly ? "!" : ""));
+                        sb.AppendLine(string.Format("{0}    }});", indent));
+                    }
+                    sb.AppendLine(string.Format("{0}    if (curV !== null && curV !== undefined) optAttr.setValue(curV);", indent));
+                    sb.AppendLine(string.Format("{0}}}", indent));
+                }
+            }
+        }
+
+        private static string BuildConditionsSummary(List<BusinessRuleConditionContract> conditions, string logicalOp)
+        {
+            if (conditions == null || conditions.Count == 0) return "Always (OnLoad)";
+            var items = new List<string>();
+            foreach (var c in conditions)
+            {
+                if (c == null || string.IsNullOrWhiteSpace(c.Field)) continue;
+                var vals = new List<string>();
+                if (c.Values != null && c.Values.Count > 0) vals.AddRange(c.Values);
+                else if (!string.IsNullOrWhiteSpace(c.Value)) vals.Add(c.Value);
+                string valText = vals.Count > 0 ? (" [" + string.Join(", ", vals) + "]") : "";
+                items.Add(string.Format("{0} {1}{2}", c.Field, c.Operator ?? "eq", valText));
+            }
+            return items.Count > 0 ? string.Join(" " + (logicalOp ?? "AND").ToUpperInvariant() + " ", items) : "Always";
+        }
+
+        private static string BuildActionsSummary(List<BusinessRuleActionContract> actions)
+        {
+            if (actions == null || actions.Count == 0) return string.Empty;
+            var items = new List<string>();
+            foreach (var a in actions)
+            {
+                if (a == null || string.IsNullOrWhiteSpace(a.ActionType)) continue;
+                var tgts = new List<string>();
+                if (!string.IsNullOrWhiteSpace(a.Target)) tgts.Add(a.Target);
+                if (a.Targets != null)
+                {
+                    foreach (var t in a.Targets)
+                    {
+                        if (!string.IsNullOrWhiteSpace(t) && !tgts.Contains(t)) tgts.Add(t);
+                    }
+                }
+                string tgtText = tgts.Count > 0 ? string.Join(", ", tgts) : "-";
+                string extra = !string.IsNullOrWhiteSpace(a.Formula)
+                    ? (" = " + a.Formula)
+                    : (!string.IsNullOrWhiteSpace(a.Value) ? (" -> '" + a.Value + "'") : "");
+                items.Add(string.Format("{0}({1}{2})", a.ActionType, tgtText, extra));
+            }
+            return string.Join("; ", items);
+        }
+
+        /// <summary>
+        /// Reverse-engineers active Business Rules from a table's JavaScript WebResources (both @BR_META-tagged
+        /// composite rules and legacy rule_* functions) so the AI Copilot and UI can inspect, modify, or delete them.
+        /// </summary>
+        public static List<BusinessRulePlan> ExtractBusinessRulesFromScripts(TablePlan table)
+        {
+            var results = new List<BusinessRulePlan>();
+            if (table == null || table.ClientScripts == null) return results;
+
+            var seenIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var script in table.ClientScripts)
+            {
+                if (script == null || string.IsNullOrWhiteSpace(script.JavaScriptCode)) continue;
+                string code = script.JavaScriptCode;
+
+                // 1. Parse structured // @BR_META:{...} headers
+                foreach (Match m in Regex.Matches(code, @"//\s*@BR_META:(\{[^\r\n]+\})"))
+                {
+                    string json = m.Groups[1].Value;
+                    try
+                    {
+                        var dict = JsonConvert.DeserializeObject<Dictionary<string, object>>(json);
+                        if (dict != null && dict.ContainsKey("ruleId"))
+                        {
+                            string rId = Convert.ToString(dict["ruleId"]);
+                            if (!string.IsNullOrWhiteSpace(rId) && !seenIds.Contains(rId))
+                            {
+                                seenIds.Add(rId);
+                                string rName = dict.ContainsKey("name") ? Convert.ToString(dict["name"]) : rId;
+                                string lOp = dict.ContainsKey("logicalOperator") ? Convert.ToString(dict["logicalOperator"]) : "and";
+                                string cSum = dict.ContainsKey("conditionsSummary") ? Convert.ToString(dict["conditionsSummary"]) : "";
+                                string tSum = dict.ContainsKey("thenActionsSummary") ? Convert.ToString(dict["thenActionsSummary"]) : "";
+                                string eSum = dict.ContainsKey("elseActionsSummary") ? Convert.ToString(dict["elseActionsSummary"]) : "";
+
+                                var trigList = new List<string>();
+                                if (dict.ContainsKey("triggerFields") && dict["triggerFields"] is Newtonsoft.Json.Linq.JArray)
+                                {
+                                    foreach (var tok in (Newtonsoft.Json.Linq.JArray)dict["triggerFields"])
+                                    {
+                                        string tf = tok.ToString();
+                                        if (!string.IsNullOrWhiteSpace(tf)) trigList.Add(tf);
+                                    }
+                                }
+
+                                results.Add(new BusinessRulePlan
+                                {
+                                    RuleId = rId,
+                                    Name = rName,
+                                    LogicalOperator = lOp,
+                                    TriggerFields = trigList,
+                                    ConditionsSummary = cSum,
+                                    ThenActionsSummary = tSum,
+                                    ElseActionsSummary = eSum,
+                                    Description = string.Format("WHEN {0} THEN [{1}]{2}",
+                                        cSum, tSum, !string.IsNullOrWhiteSpace(eSum) ? (" ELSE [" + eSum + "]") : ""),
+                                    RawMetaJson = json,
+                                    IsNativeWorkflow = false,
+                                    Action = ComponentAction.Unchanged
+                                });
+                            }
+                        }
+                    }
+                    catch { }
+                }
+
+                // 2. Also detect any legacy rule_* or br_* functions without @BR_META
+                foreach (Match fm in Regex.Matches(code, @"\bfunction\s+((?:br|rule)_[a-zA-Z0-9_]+)\s*\("))
+                {
+                    string fnName = fm.Groups[1].Value;
+                    if (!seenIds.Contains(fnName))
+                    {
+                        seenIds.Add(fnName);
+                        results.Add(new BusinessRulePlan
+                        {
+                            RuleId = fnName,
+                            Name = fnName,
+                            Description = string.Format("Active form rule function '{0}' in {1}", fnName, script.ScriptName),
+                            IsNativeWorkflow = false,
+                            Action = ComponentAction.Unchanged
+                        });
+                    }
+                }
+            }
+
+            return results;
         }
     }
 }

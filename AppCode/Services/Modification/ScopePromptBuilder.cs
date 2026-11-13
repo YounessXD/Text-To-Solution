@@ -107,6 +107,29 @@ namespace DataverseAI.TextToSolution.AppCode.Services.Modification
             }
             sb.AppendLine();
 
+            sb.AppendLine("=== CURRENT ACTIVE BUSINESS RULES & PROCESS LOGIC ===");
+            var activeRules = (targetTable.BusinessRules != null && targetTable.BusinessRules.Count > 0)
+                ? targetTable.BusinessRules
+                : DataverseAtomicArsenal.ExtractBusinessRulesFromScripts(targetTable);
+            if (activeRules != null && activeRules.Count > 0)
+            {
+                foreach (var br in activeRules)
+                {
+                    if (br == null) continue;
+                    sb.AppendLine(string.Format("  - Rule ID: \"{0}\" | Name: \"{1}\" | Logic: {2}",
+                        br.RuleId, br.Name, br.Description));
+                    if (!string.IsNullOrWhiteSpace(br.RawMetaJson))
+                    {
+                        sb.AppendLine(string.Format("    Structured Definition: {0}", br.RawMetaJson));
+                    }
+                }
+            }
+            else
+            {
+                sb.AppendLine("  (No custom business rules defined yet on this table)");
+            }
+            sb.AppendLine();
+
             if (relatedTables != null && relatedTables.Count > 0)
             {
                 sb.AppendLine("=== AVAILABLE CHILD TABLES FOR SUBGRIDS ===");
@@ -186,13 +209,44 @@ namespace DataverseAI.TextToSolution.AppCode.Services.Modification
             sb.AppendLine("   - \"add_subgrid\" / \"remove_subgrid\": { \"target\": \"subgridName\", \"section\": \"secName\", \"parentEntity\": \"childTableLogicalName\", \"displayName\": \"...\" }");
             sb.AppendLine("   - \"add_header_field\" / \"remove_header_field\": { \"target\": \"fieldLogicalName\" }");
             sb.AppendLine("   - \"embed_webresource_on_form\": { \"target\": \"webresourceName\", \"section\": \"secName\", \"displayName\": \"...\" }");
-            sb.AppendLine("   [Client JavaScript, Events & Business Rules]");
-            sb.AppendLine("   - \"add_field_visibility_rule\": { \"target\": \"fieldToToggle\", \"triggerField\": \"natureField\", \"triggerValues\": [\"مختلطة\", \"ذات طابع مالي\"], \"visible\": true, \"clearValueWhenHidden\": true }");
-            sb.AppendLine("   - \"add_section_or_tab_visibility_rule\": { \"fields\": [\"إجراءات التحقيق\", \"تبليغ المقررات القضائية\", \"ملف التنفيذ\"], \"triggerField\": \"phaseField\", \"triggerValues\": [\"النقض\"], \"visible\": false }");
-            sb.AppendLine("   - \"add_dynamic_option_filter_rule\": { \"target\": \"choiceFieldToFilter\", \"triggerField\": \"phaseField\", \"triggerValues\": [\"النقض\"], \"options\": [\"التبليغ\", \"التبليغ والتنفيد\", \"إستئناف\", \"النقض\"] }");
-            sb.AppendLine("   - \"add_field_validation_rule\": { \"target\": \"fieldLogicalName\", \"minValue\": 0, \"maxValue\": 100, \"regexPattern\": \"...\", \"errorMessage\": \"...\" }");
-            sb.AppendLine("   - \"upsert_js_function\" / \"delete_js_function\": { \"functionName\": \"...\", \"jsCode\": \"function ...\" }");
-            sb.AppendLine("   - \"bind_form_event\" / \"unbind_form_event\": { \"eventType\": \"onload|onsave|onchange\", \"target\": \"fieldLogicalName\", \"functionName\": \"...\" }");
+            sb.AppendLine("   [Full Business Rules & Process Logic Engine (Create, Modify/Update, Delete — IF/THEN/ELSE)]");
+            sb.AppendLine("   You can CREATE new Business Rules, MODIFY/UPDATE existing Business Rules (by passing the existing 'ruleId' from CURRENT ACTIVE BUSINESS RULES above), or DELETE Business Rules!");
+            sb.AppendLine("   - \"upsert_business_rule\" (or \"create_business_rule\" / \"modify_business_rule\"):");
+            sb.AppendLine("     {");
+            sb.AppendLine("       \"ruleId\": \"br_custom_rule_id\", // Use existing ruleId to modify/update an existing rule, or a new id to create one");
+            sb.AppendLine("       \"ruleName\": \"Human readable rule title\",");
+            sb.AppendLine("       \"logicalGroup\": \"and|or\",");
+            sb.AppendLine("       \"ruleConditions\": [");
+            sb.AppendLine("         { \"field\": \"fieldLogicalOrLabel\", \"operator\": \"eq|ne|in|not-in|gt|ge|lt|le|contains|begins-with|not-null|null\", \"value\": \"...\", \"values\": [\"...\"] }");
+            sb.AppendLine("       ],");
+            sb.AppendLine("       \"thenActions\": [");
+            sb.AppendLine("         // Supported actionType values:");
+            sb.AppendLine("         // 'show_field', 'hide_field' (with clearValueWhenHidden: true/false)");
+            sb.AppendLine("         // 'lock_field', 'unlock_field' (makes field read-only or editable)");
+            sb.AppendLine("         // 'set_required', 'set_optional', 'set_recommended' (business required level)");
+            sb.AppendLine("         // 'set_field_value', 'clear_field_value' (sets field value or 'today' or Choice option text)");
+            sb.AppendLine("         // 'calculate_field' (with formula: e.g. \"{dxc_superficietotale} * {dxc_prixm2}\")");
+            sb.AppendLine("         // 'show_section', 'hide_section', 'show_tab', 'hide_tab'");
+            sb.AppendLine("         // 'remove_options', 'keep_only_options' (with options: [\"Opt1\", \"Opt2\"])");
+            sb.AppendLine("         // 'show_error', 'clear_error' (blocks save with field error message in 'value')");
+            sb.AppendLine("         // 'show_form_notification', 'clear_form_notification' (top banner with notificationLevel: 'ERROR|WARNING|INFO')");
+            sb.AppendLine("         { \"actionType\": \"hide_field|show_field|lock_field|unlock_field|set_required|set_optional|set_field_value|clear_field_value|calculate_field|show_section|hide_section|show_tab|hide_tab|remove_options|keep_only_options|show_error\", \"target\": \"fieldOrSection\", \"targets\": [\"f1\", \"f2\"], \"value\": \"...\", \"formula\": \"...\", \"options\": [...], \"clearValueWhenHidden\": true }");
+            sb.AppendLine("       ],");
+            sb.AppendLine("       \"elseActions\": [ /* Optional custom ELSE actions; if omitted, the engine automatically reverses show<->hide, lock<->unlock, required<->optional, error<->clear! */ ]");
+            sb.AppendLine("     }");
+            sb.AppendLine("   - \"delete_business_rule\": { \"ruleId\": \"br_existing_rule_id\" } (Deletes the rule and unbinds all its form events)");
+            sb.AppendLine("   - Shorthand single-purpose business rule primitives (also fully supported):");
+            sb.AppendLine("     * \"add_field_visibility_rule\": { \"target\": \"fieldToToggle\", \"triggerField\": \"natureField\", \"triggerValues\": [\"مختلطة\", \"ذات طابع مالي\"], \"visible\": true, \"clearValueWhenHidden\": true }");
+            sb.AppendLine("     * \"add_field_lock_rule\": { \"target\": \"fieldToLock\", \"fields\": [\"f1\", \"f2\"], \"triggerField\": \"statusField\", \"triggerValues\": [\"Validé\"], \"disabled\": true }");
+            sb.AppendLine("     * \"add_field_requirement_rule\": { \"target\": \"fieldToRequire\", \"fields\": [\"f1\"], \"triggerField\": \"typeField\", \"triggerValues\": [\"Financier\"], \"required\": true }");
+            sb.AppendLine("     * \"add_set_field_value_rule\": { \"target\": \"fieldToSet\", \"triggerField\": \"statusField\", \"triggerValues\": [\"Clôturé\"], \"valueToSet\": \"0\" }");
+            sb.AppendLine("     * \"add_calculated_field_rule\": { \"target\": \"totalField\", \"formula\": \"{dxc_superficietotale} * {dxc_prixm2}\" }");
+            sb.AppendLine("     * \"add_error_notification_rule\": { \"target\": \"fieldToValidate\", \"triggerField\": \"fieldToValidate\", \"filterOperator\": \"lt\", \"filterValue\": \"0\", \"errorMessage\": \"Value must be positive\" }");
+            sb.AppendLine("     * \"add_section_or_tab_visibility_rule\": { \"fields\": [\"إجراءات التحقيق\", \"تبليغ المقررات القضائية\", \"ملف التنفيذ\"], \"triggerField\": \"phaseField\", \"triggerValues\": [\"النقض\"], \"visible\": false }");
+            sb.AppendLine("     * \"add_dynamic_option_filter_rule\": { \"target\": \"choiceFieldToFilter\", \"triggerField\": \"phaseField\", \"triggerValues\": [\"النقض\"], \"options\": [\"التبليغ\", \"التبليغ والتنفيد\", \"إستئناف\", \"النقض\"] }");
+            sb.AppendLine("     * \"add_field_validation_rule\": { \"target\": \"fieldLogicalName\", \"minValue\": 0, \"maxValue\": 100, \"regexPattern\": \"...\", \"errorMessage\": \"...\" }");
+            sb.AppendLine("     * \"upsert_js_function\" / \"delete_js_function\": { \"functionName\": \"...\", \"jsCode\": \"function ...\" }");
+            sb.AppendLine("     * \"bind_form_event\" / \"unbind_form_event\": { \"eventType\": \"onload|onsave|onchange\", \"target\": \"fieldLogicalName\", \"functionName\": \"...\" }");
             sb.AppendLine("   [Public Views (List Views), Surgical Column Positioning & FetchXML Filtering Arsenal (25 View Primitives)]");
             sb.AppendLine("   CRITICAL VIEW RULE: When adding, moving, or positioning a column in the View List (e.g. \"make 'Capacité mini' the 2nd column\"), ALWAYS preserve all existing columns in the view! Use 'view_insert_or_move_column_at_position' (1-based columnPosition) or 'view_move_column_before'/'view_move_column_after'. NEVER wipe out the other columns!");
             sb.AppendLine("   - \"view_insert_or_move_column_at_position\": { \"target\": \"fieldLogicalName\", \"columnPosition\": 2, \"width\": 150 }  (1-based index: 1=first column, 2=second column, etc. Preserves all other view columns!)");
@@ -385,6 +439,54 @@ namespace DataverseAI.TextToSolution.AppCode.Services.Modification
           ""logicalGroup"": { ""type"": ""string"" },
           ""viewName"": { ""type"": ""string"" },
           ""isDefault"": { ""type"": ""boolean"" },
+          ""ruleId"": { ""type"": ""string"" },
+          ""ruleName"": { ""type"": ""string"" },
+          ""formula"": { ""type"": ""string"" },
+          ""valueToSet"": { ""type"": ""string"" },
+          ""ruleConditions"": {
+            ""type"": ""array"",
+            ""items"": {
+              ""type"": ""object"",
+              ""properties"": {
+                ""field"": { ""type"": ""string"" },
+                ""operator"": { ""type"": ""string"" },
+                ""value"": { ""type"": ""string"" },
+                ""values"": { ""type"": ""array"", ""items"": { ""type"": ""string"" } }
+              }
+            }
+          },
+          ""thenActions"": {
+            ""type"": ""array"",
+            ""items"": {
+              ""type"": ""object"",
+              ""properties"": {
+                ""actionType"": { ""type"": ""string"" },
+                ""target"": { ""type"": ""string"" },
+                ""targets"": { ""type"": ""array"", ""items"": { ""type"": ""string"" } },
+                ""value"": { ""type"": ""string"" },
+                ""formula"": { ""type"": ""string"" },
+                ""options"": { ""type"": ""array"", ""items"": { ""type"": ""string"" } },
+                ""clearValueWhenHidden"": { ""type"": ""boolean"" },
+                ""notificationLevel"": { ""type"": ""string"" }
+              }
+            }
+          },
+          ""elseActions"": {
+            ""type"": ""array"",
+            ""items"": {
+              ""type"": ""object"",
+              ""properties"": {
+                ""actionType"": { ""type"": ""string"" },
+                ""target"": { ""type"": ""string"" },
+                ""targets"": { ""type"": ""array"", ""items"": { ""type"": ""string"" } },
+                ""value"": { ""type"": ""string"" },
+                ""formula"": { ""type"": ""string"" },
+                ""options"": { ""type"": ""array"", ""items"": { ""type"": ""string"" } },
+                ""clearValueWhenHidden"": { ""type"": ""boolean"" },
+                ""notificationLevel"": { ""type"": ""string"" }
+              }
+            }
+          },
           ""conditions"": {
             ""type"": ""array"",
             ""items"": {

@@ -5,6 +5,7 @@ using DataverseAI.TextToSolution.AppCode.Models;
 using DataverseAI.TextToSolution.AppCode.Models.Modification;
 using DataverseAI.TextToSolution.AppCode.Models.Modification.Contracts;
 using DataverseAI.TextToSolution.AppCode.Services.Modification;
+using DataverseAI.TextToSolution.AppCode.Helpers;
 
 namespace DataverseAI.TextToSolution.Tests
 {
@@ -481,6 +482,82 @@ namespace DataverseAI.TextToSolution.Tests
             catch (Exception ex)
             {
                 assert(false, "Test 12 Exception: " + ex.Message);
+            }
+
+            // Test 13: Full Business Rule & Process Lifecycle (Create -> Introspect @BR_META -> Modify/Update -> Delete)
+            try
+            {
+                var createBrOp = new AtomicOperationContract
+                {
+                    Op = "upsert_business_rule",
+                    RuleId = "br_statut_process",
+                    RuleName = "Contrôle Statut & Code",
+                    LogicalGroup = "and",
+                    RuleConditions = new List<BusinessRuleConditionContract>
+                    {
+                        new BusinessRuleConditionContract { Field = "Statut", Operator = "eq", Value = "Validé" }
+                    },
+                    ThenActions = new List<BusinessRuleActionContract>
+                    {
+                        new BusinessRuleActionContract { ActionType = "lock_field", Target = "Code" },
+                        new BusinessRuleActionContract { ActionType = "set_required", Target = "Nom" },
+                        new BusinessRuleActionContract { ActionType = "hide_field", Target = "dxc_code", ClearValueWhenHidden = false }
+                    }
+                };
+
+                string fnBr;
+                List<string> trigsBr;
+                BusinessRulePlan planBr;
+                string jsBr1 = DataverseAtomicArsenal.SynthesizeBusinessRuleJs(testTable, createBrOp, out fnBr, out trigsBr, out planBr);
+
+                assert(fnBr == "br_statut_process" && trigsBr.Contains("dxc_status"), "Test 13a: SynthesizeBusinessRuleJs resolves display names ('Statut' -> 'dxc_status', 'Code' -> 'dxc_code') and extracts trigger fields");
+                assert(jsBr1.Contains("setDisabled(true)") && jsBr1.Contains("setDisabled(false)") && jsBr1.Contains("setRequiredLevel('required')") && jsBr1.Contains("setRequiredLevel('none')"),
+                    "Test 13b: SynthesizeBusinessRuleJs generates IF branch (lock, require, hide) and auto-synthesizes inverse ELSE branch (unlock, optional, show)");
+
+                // Simulate saving into ClientScripts and reverse-engineering back via ExtractBusinessRulesFromScripts
+                testTable.ClientScripts = new List<ClientScriptPlan>
+                {
+                    new ClientScriptPlan { ScriptName = "dxc_account_scripts.js", JavaScriptCode = jsBr1 }
+                };
+                var extractedRules = DataverseAtomicArsenal.ExtractBusinessRulesFromScripts(testTable);
+                testTable.BusinessRules = extractedRules;
+                assert(extractedRules.Count == 1 && extractedRules[0].RuleId == "br_statut_process",
+                    "Test 13c: ExtractBusinessRulesFromScripts reconstructs structured BusinessRulePlan from embedded @BR_META");
+
+                string promptWithRules = ScopePromptBuilder.BuildMainFormPrompt(testTable, null, "dxc", "Modify the rule br_statut_process");
+                assert(promptWithRules.Contains("CURRENT ACTIVE BUSINESS RULES") && promptWithRules.Contains("br_statut_process"),
+                    "Test 13d: ScopePromptBuilder injects active Business Rules into AI prompt for modification");
+
+                // Modify the existing rule in-place (change condition to 'Clôturé' and add set_field_value)
+                var modifyBrOp = new AtomicOperationContract
+                {
+                    Op = "modify_business_rule",
+                    RuleId = "br_statut_process",
+                    RuleName = "Contrôle Statut Clôturé",
+                    RuleConditions = new List<BusinessRuleConditionContract>
+                    {
+                        new BusinessRuleConditionContract { Field = "dxc_status", Operator = "eq", Value = "Clôturé" }
+                    },
+                    ThenActions = new List<BusinessRuleActionContract>
+                    {
+                        new BusinessRuleActionContract { ActionType = "set_field_value", Target = "dxc_code", Value = "CLOSED-01" },
+                        new BusinessRuleActionContract { ActionType = "lock_field", Target = "dxc_code" }
+                    }
+                };
+                string fnBr2;
+                List<string> trigsBr2;
+                BusinessRulePlan planBr2;
+                string jsBr2 = DataverseAtomicArsenal.SynthesizeBusinessRuleJs(testTable, modifyBrOp, out fnBr2, out trigsBr2, out planBr2);
+                string patchedJs = SchemaJsonParser.ApplyScriptPatches(jsBr1, new List<ScriptPatch>
+                {
+                    new ScriptPatch { Action = "update_function", FunctionName = fnBr2, NewCode = jsBr2 }
+                });
+                assert(patchedJs.Contains("CLOSED-01") && !patchedJs.Contains("Validé"),
+                    "Test 13e: Modifying existing Business Rule replaces function in-place cleanly without stale logic");
+            }
+            catch (Exception ex)
+            {
+                assert(false, "Test 13 Exception: " + ex.Message);
             }
 
             logAction(string.Format("=== Unit Tests Complete: {0} Passed, {1} Failed ===", passed, failed));

@@ -1126,6 +1126,19 @@ namespace DataverseAI.TextToSolution
                 sb.AppendLine("   " + string.Join(", ", table.ViewColumns));
             }
 
+            var activeRules = (table.BusinessRules != null && table.BusinessRules.Count > 0)
+                ? table.BusinessRules
+                : DataverseAtomicArsenal.ExtractBusinessRulesFromScripts(table);
+            if (activeRules != null && activeRules.Count > 0)
+            {
+                sb.AppendLine("\n⚡ ACTIVE BUSINESS RULES & PROCESS LOGIC:");
+                foreach (var br in activeRules)
+                {
+                    if (br == null) continue;
+                    sb.AppendLine(string.Format("   • [{0}] {1}: {2}", br.RuleId, br.Name, br.Description));
+                }
+            }
+
             return sb.ToString();
         }
 
@@ -1573,6 +1586,33 @@ namespace DataverseAI.TextToSolution
                                 if (cols.Count > 0) targetTable.ViewColumns = cols;
                             }
                             catch { }
+                        }
+                    }
+                    else if (act == "upsert_business_rule" || act == "create_business_rule" ||
+                             act == "modify_business_rule" || act == "update_business_rule" ||
+                             act == "add_field_lock_rule" || act == "add_field_requirement_rule" ||
+                             act == "add_set_field_value_rule" || act == "add_calculated_field_rule" ||
+                             act == "add_error_notification_rule")
+                    {
+                        string fnName;
+                        List<string> trigFields;
+                        BusinessRulePlan brPlan;
+                        DataverseAtomicArsenal.SynthesizeBusinessRuleJs(targetTable, op, out fnName, out trigFields, out brPlan);
+                        if (brPlan != null)
+                        {
+                            if (targetTable.BusinessRules == null) targetTable.BusinessRules = new List<BusinessRulePlan>();
+                            targetTable.BusinessRules.RemoveAll(r => string.Equals(r.RuleId, fnName, StringComparison.OrdinalIgnoreCase));
+                            targetTable.BusinessRules.Add(brPlan);
+                        }
+                    }
+                    else if (act == "delete_business_rule" || act == "remove_business_rule")
+                    {
+                        string rId = !string.IsNullOrWhiteSpace(op.RuleId)
+                            ? op.RuleId.Trim()
+                            : (!string.IsNullOrWhiteSpace(op.FunctionName) ? op.FunctionName.Trim() : op.Target);
+                        if (targetTable.BusinessRules != null && !string.IsNullOrWhiteSpace(rId))
+                        {
+                            targetTable.BusinessRules.RemoveAll(r => string.Equals(r.RuleId, rId, StringComparison.OrdinalIgnoreCase));
                         }
                     }
                 }

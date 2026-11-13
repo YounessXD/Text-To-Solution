@@ -952,6 +952,128 @@ namespace DataverseAI.TextToSolution.AppCode.Services.Modification
                 });
             }
             // --- DOMAIN 3: CLIENT JAVASCRIPT & BUSINESS RULES ---
+            else if (action == "upsert_business_rule" ||
+                     action == "create_business_rule" ||
+                     action == "modify_business_rule" ||
+                     action == "update_business_rule")
+            {
+                string fnName;
+                List<string> trigFields;
+                BusinessRulePlan brPlan;
+                DataverseAtomicArsenal.SynthesizeBusinessRuleJs(liveTable, op, out fnName, out trigFields, out brPlan);
+
+                bool isExistingRule = liveTable != null && liveTable.BusinessRules != null &&
+                    liveTable.BusinessRules.Any(r => string.Equals(r.RuleId, fnName, StringComparison.OrdinalIgnoreCase));
+
+                changeSet.Changes.Add(new PlannedChange
+                {
+                    Type = ChangeType.UpsertBusinessRule,
+                    Scope = ModificationScope.JavaScript,
+                    TargetElement = fnName,
+                    Description = string.Format("{0} Business Rule '{1}' ({2}): {3}",
+                        isExistingRule ? "Update/Modify" : "Create",
+                        brPlan != null ? brPlan.Name : fnName,
+                        fnName,
+                        brPlan != null ? brPlan.Description : "IF/THEN/ELSE Business Process Rule"),
+                    IsDeletion = false,
+                    Metadata = op
+                });
+            }
+            else if (action == "delete_business_rule" || action == "remove_business_rule")
+            {
+                string rId = !string.IsNullOrWhiteSpace(op.RuleId)
+                    ? op.RuleId.Trim()
+                    : (!string.IsNullOrWhiteSpace(op.FunctionName) ? op.FunctionName.Trim() : rawTarget);
+                changeSet.Changes.Add(new PlannedChange
+                {
+                    Type = ChangeType.DeleteBusinessRule,
+                    Scope = ModificationScope.JavaScript,
+                    TargetElement = rId,
+                    Description = string.Format("Delete Business Rule '{0}' and unbind all its form event handlers", rId),
+                    IsDeletion = true,
+                    Metadata = op
+                });
+            }
+            else if (action == "add_field_lock_rule" || action == "lock_unlock_field_rule" || action == "set_field_lock_rule")
+            {
+                bool lockIt = !op.Disabled.HasValue || op.Disabled.Value;
+                string targetsDesc = (op.Fields != null && op.Fields.Count > 0) ? string.Join(", ", op.Fields) : resolvedAttr;
+                changeSet.Changes.Add(new PlannedChange
+                {
+                    Type = ChangeType.AddFieldLockRule,
+                    Scope = ModificationScope.JavaScript,
+                    TargetElement = targetsDesc,
+                    Description = string.Format("Add conditional {0} rule on [{1}] when '{2}' in [{3}] (auto-reverses otherwise)",
+                        lockIt ? "Lock (Read-Only)" : "Unlock (Editable)",
+                        targetsDesc,
+                        op.TriggerField,
+                        string.Join(", ", op.TriggerValues ?? new List<string>())),
+                    IsDeletion = false,
+                    Metadata = op
+                });
+            }
+            else if (action == "add_field_requirement_rule" || action == "require_field_rule" || action == "set_field_requirement_rule")
+            {
+                bool reqIt = !op.Required.HasValue || op.Required.Value;
+                string targetsDesc = (op.Fields != null && op.Fields.Count > 0) ? string.Join(", ", op.Fields) : resolvedAttr;
+                changeSet.Changes.Add(new PlannedChange
+                {
+                    Type = ChangeType.AddFieldRequirementRule,
+                    Scope = ModificationScope.JavaScript,
+                    TargetElement = targetsDesc,
+                    Description = string.Format("Add conditional {0} rule on [{1}] when '{2}' in [{3}] (auto-reverses otherwise)",
+                        reqIt ? "Business Required" : "Optional",
+                        targetsDesc,
+                        op.TriggerField,
+                        string.Join(", ", op.TriggerValues ?? new List<string>())),
+                    IsDeletion = false,
+                    Metadata = op
+                });
+            }
+            else if (action == "add_set_field_value_rule" || action == "set_field_value_rule")
+            {
+                changeSet.Changes.Add(new PlannedChange
+                {
+                    Type = ChangeType.AddSetFieldValueRule,
+                    Scope = ModificationScope.JavaScript,
+                    TargetElement = resolvedAttr,
+                    Description = string.Format("Add conditional Set Value rule on '{0}' -> '{1}' when '{2}' in [{3}]",
+                        resolvedAttr,
+                        op.ValueToSet ?? op.FilterValue ?? "",
+                        op.TriggerField,
+                        string.Join(", ", op.TriggerValues ?? new List<string>())),
+                    IsDeletion = false,
+                    Metadata = op
+                });
+            }
+            else if (action == "add_calculated_field_rule" || action == "formula_calculation_rule" || action == "calculate_field_rule")
+            {
+                changeSet.Changes.Add(new PlannedChange
+                {
+                    Type = ChangeType.AddCalculatedFieldRule,
+                    Scope = ModificationScope.JavaScript,
+                    TargetElement = resolvedAttr,
+                    Description = string.Format("Add real-time calculated formula rule on '{0}' = {1}",
+                        resolvedAttr,
+                        op.Formula ?? op.ValueToSet ?? ""),
+                    IsDeletion = false,
+                    Metadata = op
+                });
+            }
+            else if (action == "add_error_notification_rule" || action == "field_error_rule" || action == "form_banner_notification_rule")
+            {
+                changeSet.Changes.Add(new PlannedChange
+                {
+                    Type = ChangeType.AddErrorNotificationRule,
+                    Scope = ModificationScope.JavaScript,
+                    TargetElement = resolvedAttr,
+                    Description = string.Format("Add conditional error notification rule on '{0}': \"{1}\"",
+                        resolvedAttr,
+                        op.ErrorMessage ?? op.ValueToSet ?? "Validation error"),
+                    IsDeletion = false,
+                    Metadata = op
+                });
+            }
             else if (action == "add_field_visibility_rule")
             {
                 changeSet.Changes.Add(new PlannedChange

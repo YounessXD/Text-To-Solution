@@ -50,6 +50,13 @@ namespace DataverseAI.TextToSolution.AppCode.Models.Modification
         AddSectionVisibilityRule,
         AddDynamicOptionFilterRule,
         AddFieldValidationRule,
+        UpsertBusinessRule,
+        DeleteBusinessRule,
+        AddFieldLockRule,
+        AddFieldRequirementRule,
+        AddSetFieldValueRule,
+        AddCalculatedFieldRule,
+        AddErrorNotificationRule,
 
         // Views, FetchXML Filters, Dashboards, SiteMap & Data Seeding
         UpdateViewColumns,
