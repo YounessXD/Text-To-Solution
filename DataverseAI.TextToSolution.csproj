@@ -88,6 +88,7 @@
     <Compile Include="AppCode\Services\Modification\ModificationValidator.cs" />
     <Compile Include="AppCode\Services\Modification\DiffEngine.cs" />
     <Compile Include="AppCode\Services\Modification\ScopePromptBuilder.cs" />
+    <Compile Include="AppCode\Services\Modification\DataverseAtomicArsenal.cs" />
     <Compile Include="Forms\DiffPreviewDialog.cs">
       <SubType>Form</SubType>
     </Compile>

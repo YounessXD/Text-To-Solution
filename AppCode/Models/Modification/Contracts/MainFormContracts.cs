@@ -10,7 +10,10 @@ namespace DataverseAI.TextToSolution.AppCode.Models.Modification.Contracts
         {
             MainForm = new MainFormContract();
             NewAttributes = new List<NewAttributeContract>();
+            UpdatedAttributes = new List<UpdatedAttributeContract>();
             RemovedAttributes = new List<string>();
+            DeletedAttributes = new List<string>();
+            AtomicOperations = new List<AtomicOperationContract>();
             Clarifications = new List<string>();
         }
 
@@ -20,8 +23,17 @@ namespace DataverseAI.TextToSolution.AppCode.Models.Modification.Contracts
         [JsonProperty("newAttributes")]
         public List<NewAttributeContract> NewAttributes { get; set; }
 
+        [JsonProperty("updatedAttributes")]
+        public List<UpdatedAttributeContract> UpdatedAttributes { get; set; }
+
         [JsonProperty("removedAttributes")]
         public List<string> RemovedAttributes { get; set; }
+
+        [JsonProperty("deletedAttributes")]
+        public List<string> DeletedAttributes { get; set; }
+
+        [JsonProperty("atomicOperations")]
+        public List<AtomicOperationContract> AtomicOperations { get; set; }
 
         [JsonProperty("clarifications")]
         public List<string> Clarifications { get; set; }
@@ -136,5 +148,275 @@ namespace DataverseAI.TextToSolution.AppCode.Models.Modification.Contracts
 
         [JsonProperty("lookupTargetEntity")]
         public string LookupTargetEntity { get; set; }
+    }
+
+    public class UpdatedAttributeContract
+    {
+        public UpdatedAttributeContract()
+        {
+            LogicalName = string.Empty;
+            DisplayName = string.Empty;
+            Description = string.Empty;
+            NewDataType = string.Empty;
+            ChoiceOptions = new List<string>();
+            AddedOptions = new List<string>();
+            RemovedOptions = new List<string>();
+        }
+
+        [JsonProperty("logicalName")]
+        public string LogicalName { get; set; }
+
+        [JsonProperty("displayName")]
+        public string DisplayName { get; set; }
+
+        [JsonProperty("description")]
+        public string Description { get; set; }
+
+        [JsonProperty("newDataType")]
+        public string NewDataType { get; set; }
+
+        [JsonProperty("isRequired")]
+        public bool? IsRequired { get; set; }
+
+        [JsonProperty("maxLength")]
+        public int? MaxLength { get; set; }
+
+        [JsonProperty("choiceOptions")]
+        public List<string> ChoiceOptions { get; set; }
+
+        [JsonProperty("addedOptions")]
+        public List<string> AddedOptions { get; set; }
+
+        [JsonProperty("removedOptions")]
+        public List<string> RemovedOptions { get; set; }
+    }
+
+    public class AtomicOperationContract
+    {
+        public AtomicOperationContract()
+        {
+            Op = string.Empty;
+            Target = string.Empty;
+            Section = string.Empty;
+            Tab = string.Empty;
+            DisplayName = string.Empty;
+            Description = string.Empty;
+            DataType = string.Empty;
+            Options = new List<string>();
+            OldOptionLabel = string.Empty;
+            NewOptionLabel = string.Empty;
+            Fields = new List<string>();
+            TriggerField = string.Empty;
+            TriggerValues = new List<string>();
+            OperatorType = "in";
+            FunctionName = string.Empty;
+            JsCode = string.Empty;
+            EventType = "onload";
+            RegexPattern = string.Empty;
+            ErrorMessage = string.Empty;
+            HtmlContent = string.Empty;
+            ParentEntity = string.Empty;
+            RelationshipName = string.Empty;
+            SortAttribute = string.Empty;
+            FilterXml = string.Empty;
+            AreaTitle = string.Empty;
+            GroupTitle = string.Empty;
+            ReferenceColumn = string.Empty;
+            FilterOperator = string.Empty;
+            FilterValue = string.Empty;
+            StartDate = string.Empty;
+            EndDate = string.Empty;
+            LogicalGroup = "and";
+            ViewName = string.Empty;
+            Conditions = new List<ViewFilterConditionContract>();
+            Records = new List<Dictionary<string, object>>();
+        }
+
+        [JsonProperty("op")]
+        public string Op { get; set; }
+
+        [JsonProperty("target")]
+        public string Target { get; set; }
+
+        [JsonProperty("section")]
+        public string Section { get; set; }
+
+        [JsonProperty("tab")]
+        public string Tab { get; set; }
+
+        [JsonProperty("displayName")]
+        public string DisplayName { get; set; }
+
+        [JsonProperty("description")]
+        public string Description { get; set; }
+
+        [JsonProperty("dataType")]
+        public string DataType { get; set; }
+
+        [JsonProperty("columns")]
+        public int? Columns { get; set; }
+
+        [JsonProperty("visible")]
+        public bool? Visible { get; set; }
+
+        [JsonProperty("disabled")]
+        public bool? Disabled { get; set; }
+
+        [JsonProperty("required")]
+        public bool? Required { get; set; }
+
+        [JsonProperty("showLabel")]
+        public bool? ShowLabel { get; set; }
+
+        [JsonProperty("maxLength")]
+        public int? MaxLength { get; set; }
+
+        [JsonProperty("options")]
+        public List<string> Options { get; set; }
+
+        [JsonProperty("oldOptionLabel")]
+        public string OldOptionLabel { get; set; }
+
+        [JsonProperty("newOptionLabel")]
+        public string NewOptionLabel { get; set; }
+
+        [JsonProperty("fields")]
+        public List<string> Fields { get; set; }
+
+        [JsonProperty("triggerField")]
+        public string TriggerField { get; set; }
+
+        [JsonProperty("triggerValues")]
+        public List<string> TriggerValues { get; set; }
+
+        [JsonProperty("operatorType")]
+        public string OperatorType { get; set; }
+
+        [JsonProperty("clearValueWhenHidden")]
+        public bool? ClearValueWhenHidden { get; set; }
+
+        [JsonProperty("functionName")]
+        public string FunctionName { get; set; }
+
+        [JsonProperty("jsCode")]
+        public string JsCode { get; set; }
+
+        [JsonProperty("eventType")]
+        public string EventType { get; set; }
+
+        [JsonProperty("passExecutionContext")]
+        public bool? PassExecutionContext { get; set; }
+
+        [JsonProperty("regexPattern")]
+        public string RegexPattern { get; set; }
+
+        [JsonProperty("minValue")]
+        public decimal? MinValue { get; set; }
+
+        [JsonProperty("maxValue")]
+        public decimal? MaxValue { get; set; }
+
+        [JsonProperty("errorMessage")]
+        public string ErrorMessage { get; set; }
+
+        [JsonProperty("htmlContent")]
+        public string HtmlContent { get; set; }
+
+        [JsonProperty("parentEntity")]
+        public string ParentEntity { get; set; }
+
+        [JsonProperty("relationshipName")]
+        public string RelationshipName { get; set; }
+
+        [JsonProperty("width")]
+        public int? Width { get; set; }
+
+        [JsonProperty("sortAttribute")]
+        public string SortAttribute { get; set; }
+
+        [JsonProperty("sortDescending")]
+        public bool? SortDescending { get; set; }
+
+        [JsonProperty("filterXml")]
+        public string FilterXml { get; set; }
+
+        [JsonProperty("areaTitle")]
+        public string AreaTitle { get; set; }
+
+        [JsonProperty("groupTitle")]
+        public string GroupTitle { get; set; }
+
+        [JsonProperty("recordCount")]
+        public int? RecordCount { get; set; }
+
+        [JsonProperty("records")]
+        public List<Dictionary<string, object>> Records { get; set; }
+
+        [JsonProperty("columnPosition")]
+        public int? ColumnPosition { get; set; }
+
+        [JsonProperty("referenceColumn")]
+        public string ReferenceColumn { get; set; }
+
+        [JsonProperty("filterOperator")]
+        public string FilterOperator { get; set; }
+
+        [JsonProperty("filterValue")]
+        public string FilterValue { get; set; }
+
+        [JsonProperty("startDate")]
+        public string StartDate { get; set; }
+
+        [JsonProperty("endDate")]
+        public string EndDate { get; set; }
+
+        [JsonProperty("logicalGroup")]
+        public string LogicalGroup { get; set; }
+
+        [JsonProperty("viewName")]
+        public string ViewName { get; set; }
+
+        [JsonProperty("isDefault")]
+        public bool? IsDefault { get; set; }
+
+        [JsonProperty("conditions")]
+        public List<ViewFilterConditionContract> Conditions { get; set; }
+    }
+
+    public class ViewFilterConditionContract
+    {
+        public ViewFilterConditionContract()
+        {
+            Attribute = string.Empty;
+            Operator = "eq";
+            Value = string.Empty;
+            Values = new List<string>();
+            StartDate = string.Empty;
+            EndDate = string.Empty;
+        }
+
+        [JsonProperty("attribute")]
+        public string Attribute { get; set; }
+
+        [JsonProperty("operator")]
+        public string Operator { get; set; }
+
+        [JsonProperty("value")]
+        public string Value { get; set; }
+
+        [JsonProperty("values")]
+        public List<string> Values { get; set; }
+
+        [JsonProperty("minValue")]
+        public decimal? MinValue { get; set; }
+
+        [JsonProperty("maxValue")]
+        public decimal? MaxValue { get; set; }
+
+        [JsonProperty("startDate")]
+        public string StartDate { get; set; }
+
+        [JsonProperty("endDate")]
+        public string EndDate { get; set; }
     }
 }

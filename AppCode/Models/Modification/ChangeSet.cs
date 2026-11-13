@@ -6,21 +6,71 @@ namespace DataverseAI.TextToSolution.AppCode.Models.Modification
 {
     public enum ChangeType
     {
+        // Form Layout & Controls
         CreateTab,
+        RenameTab,
+        SetTabVisibility,
         RemoveTab,
         CreateSection,
-        RemoveSection,
+        RenameSection,
         UpdateSectionColumns,
+        SetSectionVisibility,
+        RemoveSection,
         MoveField,
         PlaceRow,
         RemoveField,
+        RenameFormFieldLabel,
+        SetFormFieldState,
         CreateSubgrid,
         RemoveSubgrid,
+        AddHeaderField,
+        RemoveHeaderField,
+        EmbedWebResourceOnForm,
+
+        // Metadata, Columns, Tables & Relationships
         CreateAttribute,
+        UpdateAttribute,
+        RecreateAttribute,
         RemoveAttribute,
-        UpdateViewColumns,
+        AddChoiceOptions,
+        RemoveChoiceOptions,
+        RenameChoiceOption,
+        CreateTable,
+        RenameTable,
+        DeleteTable,
+        CreateLookupRelationship,
+        DeleteRelationship,
+
+        // Client JavaScript, Events & Dynamic Business Rules
         UpdateScriptFunction,
-        RemoveScriptFunction
+        RemoveScriptFunction,
+        BindFormEvent,
+        UnbindFormEvent,
+        AddFieldVisibilityRule,
+        AddSectionVisibilityRule,
+        AddDynamicOptionFilterRule,
+        AddFieldValidationRule,
+
+        // Views, FetchXML Filters, Dashboards, SiteMap & Data Seeding
+        UpdateViewColumns,
+        AddViewColumn,
+        RemoveViewColumn,
+        MoveViewColumnPosition,
+        SetViewColumnWidth,
+        SwapViewColumns,
+        RestoreDefaultViewColumns,
+        SetViewSortAndFilter,
+        AddViewFilterCondition,
+        RemoveViewFilterCondition,
+        ClearViewFilters,
+        CreatePublicView,
+        RenameOrSetDefaultView,
+        CreateHtmlDashboard,
+        AddSiteMapSubArea,
+        RemoveSiteMapSubArea,
+        SeedSampleRecords,
+        BulkUpdateRecords,
+        DeleteSampleRecords
     }
 
     public class PlannedChange

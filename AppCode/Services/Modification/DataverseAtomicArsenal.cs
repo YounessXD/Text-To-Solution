@@ -1,0 +1,1614 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Xml.Linq;
+using DataverseAI.TextToSolution.AppCode.Models;
+using DataverseAI.TextToSolution.AppCode.Models.Modification.Contracts;
+
+namespace DataverseAI.TextToSolution.AppCode.Services.Modification
+{
+    /// <summary>
+    /// Provides deterministic C# code synthesis, resolution, and normalization for the 50-primitive
+    /// Dataverse Atomic Arsenal (Metadata, Form XML, Client Rules/JS, Views, Dashboards, SiteMap, and Data Seeding).
+    /// </summary>
+    public static class DataverseAtomicArsenal
+    {
+        /// <summary>
+        /// Resolves an attribute identifier (logical name or display label) against a TablePlan's live attributes.
+        /// </summary>
+        public static string ResolveFieldLogicalName(TablePlan table, string identifier)
+        {
+            if (string.IsNullOrWhiteSpace(identifier)) return string.Empty;
+            string clean = identifier.Trim();
+
+            if (table != null)
+            {
+                if (!string.IsNullOrWhiteSpace(table.PrimaryAttributeName) &&
+                    (string.Equals(table.PrimaryAttributeName, clean, StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(table.PrimaryAttributeDisplayName, clean, StringComparison.OrdinalIgnoreCase)))
+                {
+                    return table.PrimaryAttributeName.Trim().ToLowerInvariant();
+                }
+
+                if (table.Attributes != null)
+                {
+                    var exactSchema = table.Attributes.FirstOrDefault(a =>
+                        string.Equals(a.SchemaName, clean, StringComparison.OrdinalIgnoreCase));
+                    if (exactSchema != null) return exactSchema.SchemaName.Trim().ToLowerInvariant();
+
+                    var exactDisplay = table.Attributes.FirstOrDefault(a =>
+                        string.Equals(a.DisplayName, clean, StringComparison.OrdinalIgnoreCase));
+                    if (exactDisplay != null) return exactDisplay.SchemaName.Trim().ToLowerInvariant();
+
+                    string normClean = DiffEngine.NormalizeForMatching(clean);
+                    if (!string.IsNullOrEmpty(normClean))
+                    {
+                        var normMatch = table.Attributes.FirstOrDefault(a =>
+                            DiffEngine.NormalizeForMatching(a.SchemaName) == normClean ||
+                            DiffEngine.NormalizeForMatching(a.DisplayName) == normClean);
+                        if (normMatch != null) return normMatch.SchemaName.Trim().ToLowerInvariant();
+                    }
+                }
+            }
+
+            return clean.ToLowerInvariant();
+        }
+
+        public static AttributePlan FindAttribute(TablePlan table, string identifier)
+        {
+            if (table == null || table.Attributes == null || string.IsNullOrWhiteSpace(identifier))
+                return null;
+
+            string clean = identifier.Trim();
+            var exact = table.Attributes.FirstOrDefault(a =>
+                string.Equals(a.SchemaName, clean, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(a.DisplayName, clean, StringComparison.OrdinalIgnoreCase));
+            if (exact != null) return exact;
+
+            string norm = DiffEngine.NormalizeForMatching(clean);
+            if (!string.IsNullOrEmpty(norm))
+            {
+                return table.Attributes.FirstOrDefault(a =>
+                    DiffEngine.NormalizeForMatching(a.SchemaName) == norm ||
+                    DiffEngine.NormalizeForMatching(a.DisplayName) == norm);
+            }
+            return null;
+        }
+
+        private static string SanitizeIdentifier(string raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) return "item";
+            var sb = new StringBuilder();
+            foreach (char c in raw)
+            {
+                if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_')
+                {
+                    sb.Append(char.ToLowerInvariant(c));
+                }
+            }
+            if (sb.Length == 0)
+            {
+                return "u" + Math.Abs(raw.GetHashCode()).ToString();
+            }
+            return sb.ToString();
+        }
+
+        private static string EscapeJsString(string s)
+        {
+            if (s == null) return string.Empty;
+            return s.Replace("\\", "\\\\").Replace("'", "\\'").Replace("\r", "").Replace("\n", "\\n");
+        }
+
+        /// <summary>
+        /// Synthesizes a Dataverse Client API JavaScript function for conditional field visibility + optional value clearing when hidden.
+        /// </summary>
+        public static string SynthesizeFieldVisibilityRuleJs(
+            TablePlan table,
+            AtomicOperationContract op,
+            out string functionName,
+            out string triggerFieldLogical)
+        {
+            string targetLogical = ResolveFieldLogicalName(table, op.Target);
+            triggerFieldLogical = ResolveFieldLogicalName(table, op.TriggerField);
+
+            functionName = !string.IsNullOrWhiteSpace(op.FunctionName)
+                ? op.FunctionName.Trim()
+                : string.Format("rule_vis_{0}_on_{1}", SanitizeIdentifier(targetLogical), SanitizeIdentifier(triggerFieldLogical));
+
+            var targetFields = new List<string>();
+            if (!string.IsNullOrWhiteSpace(targetLogical)) targetFields.Add(targetLogical);
+            if (op.Fields != null)
+            {
+                foreach (var f in op.Fields)
+                {
+                    string rf = ResolveFieldLogicalName(table, f);
+                    if (!string.IsNullOrWhiteSpace(rf) && !targetFields.Contains(rf))
+                        targetFields.Add(rf);
+                }
+            }
+
+            var triggerVals = (op.TriggerValues != null) ? op.TriggerValues : new List<string>();
+            string jsTriggerArray = "[" + string.Join(", ", triggerVals.Select(v => "'" + EscapeJsString(v.Trim()) + "'")) + "]";
+            bool showWhenMatched = op.Visible.HasValue ? op.Visible.Value : true;
+            bool clearWhenHidden = op.ClearValueWhenHidden.HasValue ? op.ClearValueWhenHidden.Value : true;
+            string opType = !string.IsNullOrWhiteSpace(op.OperatorType) ? op.OperatorType.Trim().ToLowerInvariant() : "in";
+
+            var sb = new StringBuilder();
+            sb.AppendLine(string.Format("function {0}(executionContext) {{", functionName));
+            sb.AppendLine("    try {");
+            sb.AppendLine("        var formContext = executionContext && executionContext.getFormContext ? executionContext.getFormContext() : Xrm.Page;");
+            sb.AppendLine(string.Format("        var triggerAttr = formContext.getAttribute('{0}');", EscapeJsString(triggerFieldLogical)));
+            sb.AppendLine("        var rawVal = triggerAttr ? triggerAttr.getValue() : null;");
+            sb.AppendLine("        var textVal = (triggerAttr && typeof triggerAttr.getText === 'function') ? triggerAttr.getText() : null;");
+            sb.AppendLine("        if (Array.isArray(rawVal) && rawVal.length > 0 && rawVal[0].name) { textVal = rawVal[0].name; }");
+            sb.AppendLine(string.Format("        var expected = {0};", jsTriggerArray));
+            sb.AppendLine("        var isMatch = false;");
+            if (opType == "not_empty")
+            {
+                sb.AppendLine("        isMatch = (rawVal !== null && rawVal !== undefined && String(rawVal).trim() !== '');");
+            }
+            else if (opType == "not_equals" || opType == "not_in")
+            {
+                sb.AppendLine("        isMatch = !expected.some(function(item) {");
+                sb.AppendLine("            var low = String(item).trim().toLowerCase();");
+                sb.AppendLine("            return (textVal !== null && textVal !== undefined && String(textVal).trim().toLowerCase() === low) ||");
+                sb.AppendLine("                   (rawVal !== null && rawVal !== undefined && String(rawVal).trim().toLowerCase() === low);");
+                sb.AppendLine("        });");
+            }
+            else
+            {
+                sb.AppendLine("        isMatch = expected.some(function(item) {");
+                sb.AppendLine("            var low = String(item).trim().toLowerCase();");
+                sb.AppendLine("            return (textVal !== null && textVal !== undefined && String(textVal).trim().toLowerCase() === low) ||");
+                sb.AppendLine("                   (rawVal !== null && rawVal !== undefined && String(rawVal).trim().toLowerCase() === low);");
+                sb.AppendLine("        });");
+            }
+            sb.AppendLine(string.Format("        var shouldShow = {0} ? isMatch : !isMatch;", showWhenMatched ? "true" : "false"));
+
+            string jsTargets = "[" + string.Join(", ", targetFields.Select(t => "'" + EscapeJsString(t) + "'")) + "]";
+            sb.AppendLine(string.Format("        var targets = {0};", jsTargets));
+            sb.AppendLine("        targets.forEach(function(fld) {");
+            sb.AppendLine("            var ctrl = formContext.getControl(fld);");
+            sb.AppendLine("            if (ctrl && typeof ctrl.setVisible === 'function') { ctrl.setVisible(shouldShow); }");
+            sb.AppendLine("            var attr = formContext.getAttribute(fld);");
+            sb.AppendLine("            if (attr && attr.controls && typeof attr.controls.forEach === 'function') {");
+            sb.AppendLine("                attr.controls.forEach(function(c) { if (c && typeof c.setVisible === 'function') c.setVisible(shouldShow); });");
+            sb.AppendLine("            }");
+            if (clearWhenHidden)
+            {
+                sb.AppendLine("            if (!shouldShow && attr && attr.getValue() !== null) {");
+                sb.AppendLine("                attr.setValue(null);");
+                sb.AppendLine("            }");
+            }
+            sb.AppendLine("        });");
+            sb.AppendLine("    } catch (e) { console.error('Visibility rule error:', e); }");
+            sb.AppendLine("}");
+
+            return sb.ToString();
+        }
+
+        /// <summary>
+        /// Synthesizes a Dataverse Client API JavaScript function for conditional Section or Tab visibility based on a trigger field.
+        /// Matches sections and tabs by both internal Name and Display Label so localized Arabic/French names work seamlessly.
+        /// </summary>
+        public static string SynthesizeSectionOrTabVisibilityRuleJs(
+            TablePlan table,
+            AtomicOperationContract op,
+            out string functionName,
+            out string triggerFieldLogical)
+        {
+            triggerFieldLogical = ResolveFieldLogicalName(table, op.TriggerField);
+            var targets = new List<string>();
+            if (!string.IsNullOrWhiteSpace(op.Section)) targets.Add(op.Section.Trim());
+            if (!string.IsNullOrWhiteSpace(op.Tab)) targets.Add(op.Tab.Trim());
+            if (!string.IsNullOrWhiteSpace(op.Target) && !targets.Contains(op.Target.Trim())) targets.Add(op.Target.Trim());
+            if (op.Fields != null)
+            {
+                foreach (var f in op.Fields)
+                {
+                    if (!string.IsNullOrWhiteSpace(f) && !targets.Contains(f.Trim()))
+                        targets.Add(f.Trim());
+                }
+            }
+
+            string idSuffix = SanitizeIdentifier(string.Join("_", targets));
+            functionName = !string.IsNullOrWhiteSpace(op.FunctionName)
+                ? op.FunctionName.Trim()
+                : string.Format("rule_secvis_{0}_on_{1}", idSuffix, SanitizeIdentifier(triggerFieldLogical));
+
+            var triggerVals = (op.TriggerValues != null) ? op.TriggerValues : new List<string>();
+            string jsTriggerArray = "[" + string.Join(", ", triggerVals.Select(v => "'" + EscapeJsString(v.Trim()) + "'")) + "]";
+            string jsTargetsArray = "[" + string.Join(", ", targets.Select(t => "'" + EscapeJsString(t) + "'")) + "]";
+
+            // Default for "hide section when phase is X": if op.Visible is false, when matched -> false, else -> true
+            bool visibleWhenMatched = op.Visible.HasValue ? op.Visible.Value : false;
+
+            var sb = new StringBuilder();
+            sb.AppendLine(string.Format("function {0}(executionContext) {{", functionName));
+            sb.AppendLine("    try {");
+            sb.AppendLine("        var formContext = executionContext && executionContext.getFormContext ? executionContext.getFormContext() : Xrm.Page;");
+            sb.AppendLine(string.Format("        var triggerAttr = formContext.getAttribute('{0}');", EscapeJsString(triggerFieldLogical)));
+            sb.AppendLine("        var rawVal = triggerAttr ? triggerAttr.getValue() : null;");
+            sb.AppendLine("        var textVal = (triggerAttr && typeof triggerAttr.getText === 'function') ? triggerAttr.getText() : null;");
+            sb.AppendLine("        if (Array.isArray(rawVal) && rawVal.length > 0 && rawVal[0].name) { textVal = rawVal[0].name; }");
+            sb.AppendLine(string.Format("        var expected = {0};", jsTriggerArray));
+            sb.AppendLine("        var isMatch = expected.some(function(item) {");
+            sb.AppendLine("            var low = String(item).trim().toLowerCase();");
+            sb.AppendLine("            return (textVal !== null && textVal !== undefined && String(textVal).trim().toLowerCase() === low) ||");
+            sb.AppendLine("                   (rawVal !== null && rawVal !== undefined && String(rawVal).trim().toLowerCase() === low);");
+            sb.AppendLine("        });");
+            sb.AppendLine(string.Format("        var targetVisibility = isMatch ? {0} : {1};",
+                visibleWhenMatched ? "true" : "false",
+                visibleWhenMatched ? "false" : "true"));
+            sb.AppendLine(string.Format("        var targetNames = {0};", jsTargetsArray));
+            sb.AppendLine("        if (!formContext.ui || !formContext.ui.tabs) return;");
+            sb.AppendLine("        var allTabs = formContext.ui.tabs.get();");
+            sb.AppendLine("        targetNames.forEach(function(tgt) {");
+            sb.AppendLine("            var lowTgt = String(tgt).trim().toLowerCase();");
+            sb.AppendLine("            allTabs.forEach(function(tab) {");
+            sb.AppendLine("                var tName = (tab.getName ? tab.getName() : '') || '';");
+            sb.AppendLine("                var tLabel = (tab.getLabel ? tab.getLabel() : '') || '';");
+            sb.AppendLine("                if (tName.toLowerCase() === lowTgt || tLabel.toLowerCase() === lowTgt) {");
+            sb.AppendLine("                    tab.setVisible(targetVisibility);");
+            sb.AppendLine("                }");
+            sb.AppendLine("                if (tab.sections && typeof tab.sections.get === 'function') {");
+            sb.AppendLine("                    tab.sections.get().forEach(function(sec) {");
+            sb.AppendLine("                        var sName = (sec.getName ? sec.getName() : '') || '';");
+            sb.AppendLine("                        var sLabel = (sec.getLabel ? sec.getLabel() : '') || '';");
+            sb.AppendLine("                        if (sName.toLowerCase() === lowTgt || sLabel.toLowerCase() === lowTgt) {");
+            sb.AppendLine("                            sec.setVisible(targetVisibility);");
+            sb.AppendLine("                        }");
+            sb.AppendLine("                    });");
+            sb.AppendLine("                }");
+            sb.AppendLine("            });");
+            sb.AppendLine("        });");
+            sb.AppendLine("    } catch (e) { console.error('Section/Tab visibility rule error:', e); }");
+            sb.AppendLine("}");
+
+            return sb.ToString();
+        }
+
+        /// <summary>
+        /// Synthesizes a Dataverse Client API JavaScript function that dynamically filters Choice (OptionSet) options
+        /// at runtime (using removeOption / addOption) based on a trigger field value, preserving database metadata.
+        /// </summary>
+        public static string SynthesizeDynamicOptionFilterRuleJs(
+            TablePlan table,
+            AtomicOperationContract op,
+            out string functionName,
+            out string triggerFieldLogical)
+        {
+            string targetLogical = ResolveFieldLogicalName(table, op.Target);
+            triggerFieldLogical = ResolveFieldLogicalName(table, op.TriggerField);
+
+            functionName = !string.IsNullOrWhiteSpace(op.FunctionName)
+                ? op.FunctionName.Trim()
+                : string.Format("rule_optfilter_{0}_on_{1}", SanitizeIdentifier(targetLogical), SanitizeIdentifier(triggerFieldLogical));
+
+            var triggerVals = (op.TriggerValues != null) ? op.TriggerValues : new List<string>();
+            var filterOpts = (op.Options != null) ? op.Options : new List<string>();
+
+            string jsTriggerArray = "[" + string.Join(", ", triggerVals.Select(v => "'" + EscapeJsString(v.Trim()) + "'")) + "]";
+            string jsFilterOpts = "[" + string.Join(", ", filterOpts.Select(v => "'" + EscapeJsString(v.Trim()) + "'")) + "]";
+            string cacheKey = "__origOpts_" + SanitizeIdentifier(targetLogical);
+            bool keepOnlyMode = string.Equals(op.OperatorType, "keep_only", StringComparison.OrdinalIgnoreCase);
+
+            var sb = new StringBuilder();
+            sb.AppendLine(string.Format("function {0}(executionContext) {{", functionName));
+            sb.AppendLine("    try {");
+            sb.AppendLine("        var formContext = executionContext && executionContext.getFormContext ? executionContext.getFormContext() : Xrm.Page;");
+            sb.AppendLine(string.Format("        var targetAttr = formContext.getAttribute('{0}');", EscapeJsString(targetLogical)));
+            sb.AppendLine(string.Format("        var targetCtrl = formContext.getControl('{0}');", EscapeJsString(targetLogical)));
+            sb.AppendLine("        if (!targetAttr || !targetCtrl || typeof targetAttr.getOptions !== 'function') return;");
+            sb.AppendLine(string.Format("        if (!window.{0}) {{ window.{0} = targetAttr.getOptions(); }}", cacheKey));
+            sb.AppendLine(string.Format("        var allOptions = window.{0} || [];", cacheKey));
+            sb.AppendLine(string.Format("        var triggerAttr = formContext.getAttribute('{0}');", EscapeJsString(triggerFieldLogical)));
+            sb.AppendLine("        var rawVal = triggerAttr ? triggerAttr.getValue() : null;");
+            sb.AppendLine("        var textVal = (triggerAttr && typeof triggerAttr.getText === 'function') ? triggerAttr.getText() : null;");
+            sb.AppendLine(string.Format("        var expectedTriggers = {0};", jsTriggerArray));
+            sb.AppendLine(string.Format("        var targetOptionLabels = {0};", jsFilterOpts));
+            sb.AppendLine("        var isMatch = expectedTriggers.some(function(item) {");
+            sb.AppendLine("            var low = String(item).trim().toLowerCase();");
+            sb.AppendLine("            return (textVal !== null && textVal !== undefined && String(textVal).trim().toLowerCase() === low) ||");
+            sb.AppendLine("                   (rawVal !== null && rawVal !== undefined && String(rawVal).trim().toLowerCase() === low);");
+            sb.AppendLine("        });");
+            sb.AppendLine("        var currentVal = targetAttr.getValue();");
+            sb.AppendLine("        if (typeof targetCtrl.clearOptions === 'function') {");
+            sb.AppendLine("            targetCtrl.clearOptions();");
+            sb.AppendLine("            allOptions.forEach(function(opt) { if (opt && opt.text) targetCtrl.addOption(opt); });");
+            sb.AppendLine("        }");
+            sb.AppendLine("        if (isMatch) {");
+            sb.AppendLine("            allOptions.forEach(function(opt) {");
+            sb.AppendLine("                if (!opt) return;");
+            sb.AppendLine("                var optText = String(opt.text || '').trim().toLowerCase();");
+            sb.AppendLine("                var optVal = String(opt.value || '').trim().toLowerCase();");
+            sb.AppendLine("                var inList = targetOptionLabels.some(function(lbl) {");
+            sb.AppendLine("                    var l = String(lbl).trim().toLowerCase();");
+            sb.AppendLine("                    return l === optText || l === optVal;");
+            sb.AppendLine("                });");
+            if (keepOnlyMode)
+            {
+                sb.AppendLine("                if (!inList && typeof targetCtrl.removeOption === 'function') { targetCtrl.removeOption(opt.value); }");
+            }
+            else
+            {
+                sb.AppendLine("                if (inList && typeof targetCtrl.removeOption === 'function') { targetCtrl.removeOption(opt.value); }");
+            }
+            sb.AppendLine("            });");
+            sb.AppendLine("        }");
+            sb.AppendLine("        if (currentVal !== null && currentVal !== undefined) { targetAttr.setValue(currentVal); }");
+            sb.AppendLine("    } catch (e) { console.error('Dynamic option filter rule error:', e); }");
+            sb.AppendLine("}");
+
+            return sb.ToString();
+        }
+
+        /// <summary>
+        /// Synthesizes a Dataverse Client API JavaScript function for field validation (min/max range or regex pattern).
+        /// </summary>
+        public static string SynthesizeFieldValidationRuleJs(
+            TablePlan table,
+            AtomicOperationContract op,
+            out string functionName,
+            out string targetFieldLogical)
+        {
+            targetFieldLogical = ResolveFieldLogicalName(table, op.Target);
+            functionName = !string.IsNullOrWhiteSpace(op.FunctionName)
+                ? op.FunctionName.Trim()
+                : string.Format("rule_validate_{0}", SanitizeIdentifier(targetFieldLogical));
+
+            string errMsg = !string.IsNullOrWhiteSpace(op.ErrorMessage)
+                ? op.ErrorMessage.Trim()
+                : string.Format("Invalid value for {0}.", targetFieldLogical);
+            string notifId = "notif_" + SanitizeIdentifier(targetFieldLogical);
+
+            var sb = new StringBuilder();
+            sb.AppendLine(string.Format("function {0}(executionContext) {{", functionName));
+            sb.AppendLine("    try {");
+            sb.AppendLine("        var formContext = executionContext && executionContext.getFormContext ? executionContext.getFormContext() : Xrm.Page;");
+            sb.AppendLine(string.Format("        var attr = formContext.getAttribute('{0}');", EscapeJsString(targetFieldLogical)));
+            sb.AppendLine(string.Format("        var ctrl = formContext.getControl('{0}');", EscapeJsString(targetFieldLogical)));
+            sb.AppendLine("        if (!attr || !ctrl) return;");
+            sb.AppendLine("        var val = attr.getValue();");
+            sb.AppendLine("        var isValid = true;");
+            sb.AppendLine("        if (val !== null && val !== undefined && val !== '') {");
+            if (op.MinValue.HasValue)
+            {
+                sb.AppendLine(string.Format("            if (Number(val) < {0}) isValid = false;", op.MinValue.Value.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+            }
+            if (op.MaxValue.HasValue)
+            {
+                sb.AppendLine(string.Format("            if (Number(val) > {0}) isValid = false;", op.MaxValue.Value.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+            }
+            if (!string.IsNullOrWhiteSpace(op.RegexPattern))
+            {
+                sb.AppendLine(string.Format("            var rx = new RegExp('{0}');", EscapeJsString(op.RegexPattern)));
+                sb.AppendLine("            if (!rx.test(String(val))) isValid = false;");
+            }
+            sb.AppendLine("        }");
+            sb.AppendLine("        if (!isValid) {");
+            sb.AppendLine(string.Format("            ctrl.setNotification('{0}', '{1}');", EscapeJsString(errMsg), notifId));
+            sb.AppendLine("        } else {");
+            sb.AppendLine(string.Format("            ctrl.clearNotification('{0}');", notifId));
+            sb.AppendLine("        }");
+            sb.AppendLine("    } catch (e) { console.error('Validation rule error:', e); }");
+            sb.AppendLine("}");
+
+            return sb.ToString();
+        }
+
+        /// <summary>
+        /// Synthesizes a complete, responsive HTML5 Dashboard WebResource (with Today / This Week / Custom Range filters,
+        /// day grouping, remaining-days calculation, and <= 3 days urgent highlighting) when raw HTML is not explicitly supplied.
+        /// </summary>
+        public static string SynthesizeHtmlDashboardWebResource(
+            TablePlan table,
+            AtomicOperationContract op,
+            string publisherPrefix)
+        {
+            if (!string.IsNullOrWhiteSpace(op.HtmlContent) &&
+                (op.HtmlContent.IndexOf("<html", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                 op.HtmlContent.IndexOf("<!DOCTYPE", StringComparison.OrdinalIgnoreCase) >= 0))
+            {
+                return op.HtmlContent;
+            }
+
+            string entityName = (table != null && !string.IsNullOrWhiteSpace(table.SchemaName))
+                ? table.SchemaName.ToLowerInvariant().Trim()
+                : "incident";
+            string title = !string.IsNullOrWhiteSpace(op.DisplayName)
+                ? op.DisplayName.Trim()
+                : (table != null ? table.DisplayName + " — Global Deadline Dashboard" : "Global Appeal Deadlines Dashboard (أجال الطعن)");
+
+            string primaryAttr = (table != null && !string.IsNullOrWhiteSpace(table.PrimaryAttributeName))
+                ? table.PrimaryAttributeName.ToLowerInvariant().Trim()
+                : "name";
+
+            var cols = new List<string>();
+            if (op.Fields != null && op.Fields.Count > 0)
+            {
+                foreach (var f in op.Fields)
+                {
+                    string rf = ResolveFieldLogicalName(table, f);
+                    if (!string.IsNullOrWhiteSpace(rf) && !cols.Contains(rf))
+                        cols.Add(rf);
+                }
+            }
+            if (cols.Count == 0 && table != null && table.Attributes != null)
+            {
+                foreach (var a in table.Attributes.Take(6))
+                {
+                    if (!string.IsNullOrWhiteSpace(a.SchemaName) && !cols.Contains(a.SchemaName))
+                        cols.Add(a.SchemaName);
+                }
+            }
+            if (!cols.Contains(primaryAttr)) cols.Insert(0, primaryAttr);
+
+            string deadlineField = !string.IsNullOrWhiteSpace(op.SortAttribute)
+                ? ResolveFieldLogicalName(table, op.SortAttribute)
+                : (cols.FirstOrDefault(c => c.IndexOf("date", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                            c.IndexOf("echeance", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                            c.IndexOf("delai", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                            c.IndexOf("appeal", StringComparison.OrdinalIgnoreCase) >= 0) ?? "createdon");
+
+            string notifDateField = !string.IsNullOrWhiteSpace(op.TriggerField)
+                ? ResolveFieldLogicalName(table, op.TriggerField)
+                : deadlineField;
+
+            string jsColsArray = "[" + string.Join(", ", cols.Select(c => "'" + EscapeJsString(c) + "'")) + "]";
+
+            var html = new StringBuilder();
+            html.AppendLine("<!DOCTYPE html>");
+            html.AppendLine("<html lang=\"ar\" dir=\"auto\">");
+            html.AppendLine("<head>");
+            html.AppendLine("  <meta charset=\"utf-8\" />");
+            html.AppendLine("  <title>" + System.Security.SecurityElement.Escape(title) + "</title>");
+            html.AppendLine("  <style>");
+            html.AppendLine("    body { font-family: 'Segoe UI', Tahoma, Arial, sans-serif; margin: 0; padding: 16px; background: #f8fafc; color: #1e293b; }");
+            html.AppendLine("    .header { display: flex; justify-content: space-between; align-items: center; background: #fff; padding: 14px 20px; border-radius: 8px; box-shadow: 0 1px 3px rgba(0,0,0,0.08); margin-bottom: 16px; }");
+            html.AppendLine("    .header h2 { margin: 0; font-size: 18px; color: #0f172a; }");
+            html.AppendLine("    .filters { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }");
+            html.AppendLine("    .btn { border: 1px solid #cbd5e1; background: #fff; padding: 6px 12px; border-radius: 6px; cursor: pointer; font-size: 13px; font-weight: 600; color: #334155; }");
+            html.AppendLine("    .btn.active, .btn:hover { background: #0284c7; color: #fff; border-color: #0284c7; }");
+            html.AppendLine("    input[type='date'] { border: 1px solid #cbd5e1; border-radius: 6px; padding: 5px 8px; font-size: 13px; }");
+            html.AppendLine("    .day-group { background: #e2e8f0; padding: 8px 14px; font-weight: 700; border-radius: 6px; margin-top: 14px; color: #0f172a; }");
+            html.AppendLine("    table { width: 100%; border-collapse: collapse; background: #fff; border-radius: 8px; overflow: hidden; box-shadow: 0 1px 2px rgba(0,0,0,0.05); margin-top: 6px; }");
+            html.AppendLine("    th, td { padding: 10px 12px; text-align: start; border-bottom: 1px solid #f1f5f9; font-size: 13px; }");
+            html.AppendLine("    th { background: #f1f5f9; font-weight: 600; color: #475569; }");
+            html.AppendLine("    tr.urgent { background: #fef2f2 !important; color: #991b1b; font-weight: 600; }");
+            html.AppendLine("    .badge-urgent { background: #dc2626; color: #fff; padding: 2px 8px; border-radius: 12px; font-size: 11px; }");
+            html.AppendLine("    .badge-ok { background: #059669; color: #fff; padding: 2px 8px; border-radius: 12px; font-size: 11px; }");
+            html.AppendLine("  </style>");
+            html.AppendLine("</head>");
+            html.AppendLine("<body>");
+            html.AppendLine("  <div class=\"header\">");
+            html.AppendLine("    <h2>📅 " + System.Security.SecurityElement.Escape(title) + "</h2>");
+            html.AppendLine("    <div class=\"filters\">");
+            html.AppendLine("      <button class=\"btn active\" onclick=\"setFilter('all', this)\">All / الكل</button>");
+            html.AppendLine("      <button class=\"btn\" onclick=\"setFilter('today', this)\">Today / اليوم</button>");
+            html.AppendLine("      <button class=\"btn\" onclick=\"setFilter('week', this)\">This Week / هذا الأسبوع</button>");
+            html.AppendLine("      <input type=\"date\" id=\"dtFrom\" onchange=\"setFilter('custom')\" />");
+            html.AppendLine("      <input type=\"date\" id=\"dtTo\" onchange=\"setFilter('custom')\" />");
+            html.AppendLine("    </div>");
+            html.AppendLine("  </div>");
+            html.AppendLine("  <div id=\"dashboardContainer\">Loading deadlines...</div>");
+            html.AppendLine("  <script>");
+            html.AppendLine(string.Format("    var ENTITY_NAME = '{0}';", EscapeJsString(entityName)));
+            html.AppendLine(string.Format("    var DEADLINE_FIELD = '{0}';", EscapeJsString(deadlineField)));
+            html.AppendLine(string.Format("    var NOTIF_FIELD = '{0}';", EscapeJsString(notifDateField)));
+            html.AppendLine(string.Format("    var DISPLAY_COLS = {0};", jsColsArray));
+            html.AppendLine("    var allRecords = [];");
+            html.AppendLine("    var currentMode = 'all';");
+            html.AppendLine("    function getXrmWebApi() {");
+            html.AppendLine("      if (window.Xrm && window.Xrm.WebApi) return window.Xrm.WebApi;");
+            html.AppendLine("      if (window.parent && window.parent.Xrm && window.parent.Xrm.WebApi) return window.parent.Xrm.WebApi;");
+            html.AppendLine("      return null;");
+            html.AppendLine("    }");
+            html.AppendLine("    function setFilter(mode, btn) {");
+            html.AppendLine("      currentMode = mode;");
+            html.AppendLine("      if (btn) {");
+            html.AppendLine("        var btns = document.querySelectorAll('.btn');");
+            html.AppendLine("        for (var i = 0; i < btns.length; i++) btns[i].classList.remove('active');");
+            html.AppendLine("        btn.classList.add('active');");
+            html.AppendLine("      }");
+            html.AppendLine("      renderDashboard();");
+            html.AppendLine("    }");
+            html.AppendLine("    function renderDashboard() {");
+            html.AppendLine("      var container = document.getElementById('dashboardContainer');");
+            html.AppendLine("      var now = new Date(); now.setHours(0,0,0,0);");
+            html.AppendLine("      var fromDate = document.getElementById('dtFrom').value ? new Date(document.getElementById('dtFrom').value) : null;");
+            html.AppendLine("      var toDate = document.getElementById('dtTo').value ? new Date(document.getElementById('dtTo').value) : null;");
+            html.AppendLine("      var filtered = allRecords.filter(function(r) {");
+            html.AppendLine("        if (!r[NOTIF_FIELD] && !r[DEADLINE_FIELD]) return false;");
+            html.AppendLine("        var d = new Date(r[DEADLINE_FIELD] || r[NOTIF_FIELD]); d.setHours(0,0,0,0);");
+            html.AppendLine("        if (isNaN(d.getTime())) return false;");
+            html.AppendLine("        if (currentMode === 'today') return d.getTime() === now.getTime();");
+            html.AppendLine("        if (currentMode === 'week') { var w = new Date(now); w.setDate(now.getDate() + 7); return d >= now && d <= w; }");
+            html.AppendLine("        if (currentMode === 'custom') {");
+            html.AppendLine("          if (fromDate && d < fromDate) return false;");
+            html.AppendLine("          if (toDate && d > toDate) return false;");
+            html.AppendLine("        }");
+            html.AppendLine("        return true;");
+            html.AppendLine("      });");
+            html.AppendLine("      filtered.sort(function(a, b) { return new Date(a[DEADLINE_FIELD] || a[NOTIF_FIELD]) - new Date(b[DEADLINE_FIELD] || b[NOTIF_FIELD]); });");
+            html.AppendLine("      if (filtered.length === 0) { container.innerHTML = '<p>No matching active deadline records found.</p>'; return; }");
+            html.AppendLine("      var groups = {};");
+            html.AppendLine("      filtered.forEach(function(r) {");
+            html.AppendLine("        var dayKey = new Date(r[DEADLINE_FIELD] || r[NOTIF_FIELD]).toISOString().split('T')[0];");
+            html.AppendLine("        if (!groups[dayKey]) groups[dayKey] = [];");
+            html.AppendLine("        groups[dayKey].push(r);");
+            html.AppendLine("      });");
+            html.AppendLine("      var out = '';");
+            html.AppendLine("      Object.keys(groups).forEach(function(day) {");
+            html.AppendLine("        out += '<div class=\"day-group\">📅 ' + day + ' (' + groups[day].length + ')</div>';");
+            html.AppendLine("        out += '<table><thead><tr>';");
+            html.AppendLine("        DISPLAY_COLS.forEach(function(c) { out += '<th>' + c + '</th>'; });");
+            html.AppendLine("        out += '<th>Remaining Days / الأيام المتبقية</th></tr></thead><tbody>';");
+            html.AppendLine("        groups[day].forEach(function(rec) {");
+            html.AppendLine("          var dl = new Date(rec[DEADLINE_FIELD] || rec[NOTIF_FIELD]); dl.setHours(0,0,0,0);");
+            html.AppendLine("          var remDays = Math.ceil((dl - now) / 86400000);");
+            html.AppendLine("          var isUrgent = remDays <= 3;");
+            html.AppendLine("          out += '<tr class=\"' + (isUrgent ? 'urgent' : '') + '\">';");
+            html.AppendLine("          DISPLAY_COLS.forEach(function(c) {");
+            html.AppendLine("            var fmt = rec[c + '@OData.Community.Display.V1.FormattedValue'] || rec[c] || '-';");
+            html.AppendLine("            out += '<td>' + fmt + '</td>';");
+            html.AppendLine("          });");
+            html.AppendLine("          var badge = isUrgent ? '<span class=\"badge-urgent\">⚠️ ' + remDays + ' d</span>' : '<span class=\"badge-ok\">' + remDays + ' d</span>';");
+            html.AppendLine("          out += '<td>' + badge + '</td></tr>';");
+            html.AppendLine("        });");
+            html.AppendLine("        out += '</tbody></table>';");
+            html.AppendLine("      });");
+            html.AppendLine("      container.innerHTML = out;");
+            html.AppendLine("    }");
+            html.AppendLine("    function loadData() {");
+            html.AppendLine("      var api = getXrmWebApi();");
+            html.AppendLine("      if (!api) { renderDashboard(); return; }");
+            html.AppendLine("      api.retrieveMultipleRecords(ENTITY_NAME, '?$filter=statecode eq 0').then(function(res) {");
+            html.AppendLine("        allRecords = res.entities || [];");
+            html.AppendLine("        renderDashboard();");
+            html.AppendLine("      }, function(err) { document.getElementById('dashboardContainer').innerText = 'Error loading data: ' + err.message; });");
+            html.AppendLine("    }");
+            html.AppendLine("    window.onload = loadData;");
+            html.AppendLine("  </script>");
+            html.AppendLine("</body>");
+            html.AppendLine("</html>");
+
+            return html.ToString();
+        }
+
+        // =========================================================================================
+        // 25-PRIMITIVE SURGICAL PUBLIC VIEW (savedquery layoutxml & fetchxml) ENGINE
+        // Preserves 100% of existing view columns and filters unless explicitly instructed otherwise!
+        // =========================================================================================
+
+        public static bool ApplySurgicalViewPatch(
+            TablePlan table,
+            AtomicOperationContract op,
+            ref string layoutXml,
+            ref string fetchXml,
+            Func<string, string, string> optionValueResolver = null,
+            bool autoHealTruncatedCustomView = true)
+        {
+            if (op == null || string.IsNullOrWhiteSpace(op.Op)) return false;
+
+            string entityName = (table != null && !string.IsNullOrWhiteSpace(table.SchemaName))
+                ? table.SchemaName.ToLowerInvariant().Trim()
+                : "account";
+            string primaryKey = entityName + "id";
+            string primaryName = (table != null && !string.IsNullOrWhiteSpace(table.PrimaryAttributeName))
+                ? table.PrimaryAttributeName.ToLowerInvariant().Trim()
+                : (entityName.Contains("_") ? entityName.Split('_')[0] + "_name" : "name");
+
+            XDocument layoutDoc = ParseOrInitializeLayoutXml(layoutXml, primaryKey, primaryName);
+            XDocument fetchDoc = ParseOrInitializeFetchXml(fetchXml, entityName, primaryKey, primaryName);
+
+            bool layoutChanged = ApplySurgicalViewLayoutPatch(layoutDoc, table, op, primaryKey, primaryName, autoHealTruncatedCustomView);
+            bool fetchChanged = ApplySurgicalViewFetchXmlPatch(fetchDoc, layoutDoc, table, op, primaryKey, primaryName, optionValueResolver);
+
+            if (layoutChanged)
+            {
+                EnsureViewFetchAttributes(layoutDoc, fetchDoc, primaryKey);
+                fetchChanged = true;
+            }
+
+            if (layoutChanged || fetchChanged)
+            {
+                layoutXml = layoutDoc.ToString(SaveOptions.DisableFormatting);
+                fetchXml = fetchDoc.ToString(SaveOptions.DisableFormatting);
+                return true;
+            }
+
+            return false;
+        }
+
+        public static XDocument ParseOrInitializeLayoutXml(string rawLayoutXml, string primaryKey, string primaryName)
+        {
+            if (!string.IsNullOrWhiteSpace(rawLayoutXml))
+            {
+                try
+                {
+                    var doc = XDocument.Parse(rawLayoutXml);
+                    if (doc.Descendants().Any(e => e.Name.LocalName.Equals("row", StringComparison.OrdinalIgnoreCase)))
+                        return doc;
+                }
+                catch { }
+            }
+
+            return new XDocument(
+                new XElement("grid",
+                    new XAttribute("name", "resultset"),
+                    new XAttribute("jump", primaryName),
+                    new XAttribute("select", "1"),
+                    new XAttribute("icon", "1"),
+                    new XAttribute("preview", "1"),
+                    new XElement("row",
+                        new XAttribute("name", "result"),
+                        new XAttribute("id", primaryKey),
+                        new XElement("cell", new XAttribute("name", primaryName), new XAttribute("width", "250")),
+                        new XElement("cell", new XAttribute("name", "createdon"), new XAttribute("width", "125"))
+                    )
+                )
+            );
+        }
+
+        public static XDocument ParseOrInitializeFetchXml(string rawFetchXml, string entityName, string primaryKey, string primaryName)
+        {
+            if (!string.IsNullOrWhiteSpace(rawFetchXml))
+            {
+                try
+                {
+                    var doc = XDocument.Parse(rawFetchXml);
+                    if (doc.Descendants().Any(e => e.Name.LocalName.Equals("entity", StringComparison.OrdinalIgnoreCase)))
+                        return doc;
+                }
+                catch { }
+            }
+
+            return new XDocument(
+                new XElement("fetch",
+                    new XAttribute("version", "1.0"),
+                    new XAttribute("output-format", "xml-platform"),
+                    new XAttribute("mapping", "logical"),
+                    new XElement("entity",
+                        new XAttribute("name", entityName),
+                        new XElement("attribute", new XAttribute("name", primaryName)),
+                        new XElement("attribute", new XAttribute("name", "createdon")),
+                        new XElement("attribute", new XAttribute("name", primaryKey)),
+                        new XElement("order", new XAttribute("attribute", primaryName), new XAttribute("descending", "false")),
+                        new XElement("filter",
+                            new XAttribute("type", "and"),
+                            new XElement("condition",
+                                new XAttribute("attribute", "statecode"),
+                                new XAttribute("operator", "eq"),
+                                new XAttribute("value", "0")
+                            )
+                        )
+                    )
+                )
+            );
+        }
+
+        private static int GetDefaultWidthForAttribute(TablePlan table, string colLogical, int? explicitWidth)
+        {
+            if (explicitWidth.HasValue && explicitWidth.Value >= 25 && explicitWidth.Value <= 800)
+                return explicitWidth.Value;
+
+            var attr = FindAttribute(table, colLogical);
+            if (attr != null && !string.IsNullOrWhiteSpace(attr.DataType))
+            {
+                string dt = attr.DataType.Trim().ToLowerInvariant();
+                if (dt == "lookup") return 175;
+                if (dt == "choice") return 140;
+                if (dt == "money" || dt == "datetime" || dt == "dateonly") return 130;
+                if (dt == "wholenumber" || dt == "decimal") return 115;
+                if (dt == "boolean") return 100;
+            }
+            return 150;
+        }
+
+        /// <summary>
+        /// Auto-heals a custom table view if a previous operation accidentally stripped its business columns down to <= 2 columns
+        /// while the table has > 3 non-memo custom business attributes in metadata.
+        /// </summary>
+        private static bool HealWipedCustomTableViewColumnsIfNeeded(XElement rowElem, TablePlan table, string primaryKey, string primaryName)
+        {
+            if (rowElem == null || table == null || table.Attributes == null) return false;
+            string entityName = (table.SchemaName ?? "").ToLowerInvariant().Trim();
+            if (!entityName.Contains("_")) return false; // Only auto-heal custom tables
+
+            var currentCells = rowElem.Elements().Where(e => e.Name.LocalName.Equals("cell", StringComparison.OrdinalIgnoreCase)).ToList();
+            var businessCells = currentCells
+                .Select(c => ((string)c.Attribute("name") ?? "").ToLowerInvariant().Trim())
+                .Where(n => !string.IsNullOrEmpty(n) && n != "createdon" && n != primaryKey)
+                .ToList();
+
+            var candidateAttrs = table.Attributes
+                .Where(a => a != null && !string.IsNullOrWhiteSpace(a.SchemaName) &&
+                            !string.Equals(a.DataType, "MultilineText", StringComparison.OrdinalIgnoreCase) &&
+                            !string.Equals(a.SchemaName, primaryKey, StringComparison.OrdinalIgnoreCase) &&
+                            !string.Equals(a.SchemaName, primaryName, StringComparison.OrdinalIgnoreCase) &&
+                            !string.Equals(a.SchemaName, "createdon", StringComparison.OrdinalIgnoreCase))
+                .ToList();
+
+            // If view was previously wiped down to <= 2 columns (e.g. just primaryName + 1 column) while table has >= 4 custom columns:
+            if (businessCells.Count <= 2 && candidateAttrs.Count >= 4)
+            {
+                var createdOnCell = currentCells.FirstOrDefault(c =>
+                    string.Equals((string)c.Attribute("name"), "createdon", StringComparison.OrdinalIgnoreCase));
+
+                bool healedAny = false;
+                foreach (var attr in candidateAttrs.Take(7))
+                {
+                    string colName = attr.SchemaName.ToLowerInvariant().Trim();
+                    bool alreadyInRow = rowElem.Elements().Any(c =>
+                        c.Name.LocalName.Equals("cell", StringComparison.OrdinalIgnoreCase) &&
+                        string.Equals((string)c.Attribute("name"), colName, StringComparison.OrdinalIgnoreCase));
+
+                    if (!alreadyInRow)
+                    {
+                        var newCell = new XElement("cell",
+                            new XAttribute("name", colName),
+                            new XAttribute("width", GetDefaultWidthForAttribute(table, colName, null).ToString()));
+
+                        if (createdOnCell != null)
+                            createdOnCell.AddBeforeSelf(newCell);
+                        else
+                            rowElem.Add(newCell);
+
+                        healedAny = true;
+                    }
+                }
+                return healedAny;
+            }
+            return false;
+        }
+
+        public static bool ApplySurgicalViewLayoutPatch(
+            XDocument layoutDoc,
+            TablePlan table,
+            AtomicOperationContract op,
+            string primaryKey,
+            string primaryName,
+            bool autoHealTruncatedCustomView = true)
+        {
+            if (layoutDoc == null || op == null) return false;
+            var rowElem = layoutDoc.Descendants().FirstOrDefault(e => e.Name.LocalName.Equals("row", StringComparison.OrdinalIgnoreCase));
+            if (rowElem == null) return false;
+
+            string action = (op.Op ?? "").Trim().ToLowerInvariant();
+            bool modified = false;
+
+            // Auto-heal if the view was previously wiped and this is not an explicit strict replacement or removal
+            if (autoHealTruncatedCustomView &&
+                action != "view_replace_all_columns_strict" &&
+                action != "view_remove_column" &&
+                action != "remove_view_column" &&
+                (action.Contains("view") || op.ColumnPosition.HasValue))
+            {
+                if (HealWipedCustomTableViewColumnsIfNeeded(rowElem, table, primaryKey, primaryName))
+                {
+                    modified = true;
+                }
+            }
+
+            // 1. INSERT OR MOVE COLUMN AT 1-BASED POSITION (Preserves all other columns!)
+            if (action == "view_insert_or_move_column_at_position" ||
+                action == "move_view_column" ||
+                ((action == "add_view_column" || action == "view_add_column" || action == "reorder_view_columns" || action == "update_view_columns") && op.ColumnPosition.HasValue))
+            {
+                string rawCol = !string.IsNullOrWhiteSpace(op.Target)
+                    ? op.Target
+                    : (op.Fields != null && op.Fields.Count > 0 ? op.Fields[0] : null);
+                string colLogical = ResolveFieldLogicalName(table, rawCol);
+                if (string.IsNullOrWhiteSpace(colLogical)) return modified;
+
+                int pos1Based = op.ColumnPosition.HasValue && op.ColumnPosition.Value > 0 ? op.ColumnPosition.Value : 2;
+                int targetIndex = pos1Based - 1;
+
+                var existingCell = rowElem.Elements().FirstOrDefault(e =>
+                    e.Name.LocalName.Equals("cell", StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals((string)e.Attribute("name"), colLogical, StringComparison.OrdinalIgnoreCase));
+
+                int width = GetDefaultWidthForAttribute(table, colLogical, op.Width);
+                if (existingCell != null)
+                {
+                    int parsedW;
+                    if (!op.Width.HasValue && int.TryParse((string)existingCell.Attribute("width"), out parsedW) && parsedW > 0)
+                        width = parsedW;
+                    existingCell.Remove();
+                }
+
+                var cellToInsert = new XElement("cell",
+                    new XAttribute("name", colLogical),
+                    new XAttribute("width", width.ToString()));
+
+                var remainingCells = rowElem.Elements().Where(e => e.Name.LocalName.Equals("cell", StringComparison.OrdinalIgnoreCase)).ToList();
+                if (targetIndex <= 0 || remainingCells.Count == 0)
+                {
+                    if (remainingCells.Count > 0)
+                        remainingCells[0].AddBeforeSelf(cellToInsert);
+                    else
+                        rowElem.Add(cellToInsert);
+                }
+                else if (targetIndex >= remainingCells.Count)
+                {
+                    rowElem.Add(cellToInsert);
+                }
+                else
+                {
+                    remainingCells[targetIndex].AddBeforeSelf(cellToInsert);
+                }
+
+                return true;
+            }
+
+            // 2. MOVE / INSERT COLUMN BEFORE OR AFTER A REFERENCE COLUMN
+            if (action == "view_move_column_before" || action == "view_move_column_after")
+            {
+                string colLogical = ResolveFieldLogicalName(table, op.Target);
+                string refLogical = ResolveFieldLogicalName(table, !string.IsNullOrWhiteSpace(op.ReferenceColumn) ? op.ReferenceColumn : op.TriggerField);
+                if (string.IsNullOrWhiteSpace(colLogical) || string.IsNullOrWhiteSpace(refLogical)) return modified;
+
+                var existingCell = rowElem.Elements().FirstOrDefault(e =>
+                    e.Name.LocalName.Equals("cell", StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals((string)e.Attribute("name"), colLogical, StringComparison.OrdinalIgnoreCase));
+
+                int width = GetDefaultWidthForAttribute(table, colLogical, op.Width);
+                if (existingCell != null)
+                {
+                    int parsedW;
+                    if (!op.Width.HasValue && int.TryParse((string)existingCell.Attribute("width"), out parsedW) && parsedW > 0)
+                        width = parsedW;
+                    existingCell.Remove();
+                }
+
+                var newCell = new XElement("cell",
+                    new XAttribute("name", colLogical),
+                    new XAttribute("width", width.ToString()));
+
+                var refCell = rowElem.Elements().FirstOrDefault(e =>
+                    e.Name.LocalName.Equals("cell", StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals((string)e.Attribute("name"), refLogical, StringComparison.OrdinalIgnoreCase));
+
+                if (refCell != null)
+                {
+                    if (action == "view_move_column_before")
+                        refCell.AddBeforeSelf(newCell);
+                    else
+                        refCell.AddAfterSelf(newCell);
+                }
+                else
+                {
+                    rowElem.Add(newCell);
+                }
+                return true;
+            }
+
+            // 3. ADD COLUMN(S) SURGICALLY (Without wiping existing columns!)
+            if (action == "view_add_column" || action == "add_view_column")
+            {
+                var colsToAdd = new List<string>();
+                if (!string.IsNullOrWhiteSpace(op.Target)) colsToAdd.Add(ResolveFieldLogicalName(table, op.Target));
+                if (op.Fields != null)
+                {
+                    foreach (var f in op.Fields)
+                    {
+                        string rf = ResolveFieldLogicalName(table, f);
+                        if (!string.IsNullOrWhiteSpace(rf) && !colsToAdd.Contains(rf))
+                            colsToAdd.Add(rf);
+                    }
+                }
+
+                var createdOnCell = rowElem.Elements().FirstOrDefault(e =>
+                    e.Name.LocalName.Equals("cell", StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals((string)e.Attribute("name"), "createdon", StringComparison.OrdinalIgnoreCase));
+
+                foreach (var col in colsToAdd)
+                {
+                    var existing = rowElem.Elements().FirstOrDefault(e =>
+                        e.Name.LocalName.Equals("cell", StringComparison.OrdinalIgnoreCase) &&
+                        string.Equals((string)e.Attribute("name"), col, StringComparison.OrdinalIgnoreCase));
+
+                    if (existing == null)
+                    {
+                        var cell = new XElement("cell",
+                            new XAttribute("name", col),
+                            new XAttribute("width", GetDefaultWidthForAttribute(table, col, op.Width).ToString()));
+
+                        if (createdOnCell != null)
+                            createdOnCell.AddBeforeSelf(cell);
+                        else
+                            rowElem.Add(cell);
+
+                        modified = true;
+                    }
+                    else if (op.Width.HasValue)
+                    {
+                        existing.SetAttributeValue("width", op.Width.Value.ToString());
+                        modified = true;
+                    }
+                }
+                return modified;
+            }
+
+            // 4. REMOVE COLUMN(S) SURGICALLY
+            if (action == "view_remove_column" || action == "remove_view_column")
+            {
+                var colsToRemove = new List<string>();
+                if (!string.IsNullOrWhiteSpace(op.Target)) colsToRemove.Add(ResolveFieldLogicalName(table, op.Target));
+                if (op.Fields != null)
+                {
+                    foreach (var f in op.Fields)
+                    {
+                        string rf = ResolveFieldLogicalName(table, f);
+                        if (!string.IsNullOrWhiteSpace(rf)) colsToRemove.Add(rf);
+                    }
+                }
+
+                foreach (var col in colsToRemove)
+                {
+                    var cells = rowElem.Elements().Where(e =>
+                        e.Name.LocalName.Equals("cell", StringComparison.OrdinalIgnoreCase) &&
+                        string.Equals((string)e.Attribute("name"), col, StringComparison.OrdinalIgnoreCase)).ToList();
+                    foreach (var c in cells)
+                    {
+                        c.Remove();
+                        modified = true;
+                    }
+                }
+                return modified;
+            }
+
+            // 5. SET COLUMN WIDTH
+            if (action == "view_set_column_width")
+            {
+                string colLogical = ResolveFieldLogicalName(table, op.Target);
+                int width = op.Width.HasValue && op.Width.Value > 0 ? op.Width.Value : 180;
+                var cell = rowElem.Elements().FirstOrDefault(e =>
+                    e.Name.LocalName.Equals("cell", StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals((string)e.Attribute("name"), colLogical, StringComparison.OrdinalIgnoreCase));
+                if (cell != null)
+                {
+                    cell.SetAttributeValue("width", width.ToString());
+                    return true;
+                }
+                return modified;
+            }
+
+            // 6. SWAP TWO COLUMNS
+            if (action == "view_swap_columns")
+            {
+                string colA = ResolveFieldLogicalName(table, op.Target);
+                string colB = ResolveFieldLogicalName(table, !string.IsNullOrWhiteSpace(op.ReferenceColumn) ? op.ReferenceColumn : op.TriggerField);
+                if ((string.IsNullOrWhiteSpace(colA) || string.IsNullOrWhiteSpace(colB)) && op.Fields != null && op.Fields.Count >= 2)
+                {
+                    colA = ResolveFieldLogicalName(table, op.Fields[0]);
+                    colB = ResolveFieldLogicalName(table, op.Fields[1]);
+                }
+
+                var cellA = rowElem.Elements().FirstOrDefault(e =>
+                    e.Name.LocalName.Equals("cell", StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals((string)e.Attribute("name"), colA, StringComparison.OrdinalIgnoreCase));
+                var cellB = rowElem.Elements().FirstOrDefault(e =>
+                    e.Name.LocalName.Equals("cell", StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals((string)e.Attribute("name"), colB, StringComparison.OrdinalIgnoreCase));
+
+                if (cellA != null && cellB != null && cellA != cellB)
+                {
+                    var cloneA = new XElement(cellA);
+                    var cloneB = new XElement(cellB);
+                    cellA.ReplaceWith(cloneB);
+                    cellB.ReplaceWith(cloneA);
+                    return true;
+                }
+                return modified;
+            }
+
+            // 7. REORDER COLUMNS WHILE PRESERVING ALL REMAINING EXISTING COLUMNS!
+            if (action == "view_reorder_columns_preserving_rest" || action == "reorder_view_columns" || action == "update_view_columns")
+            {
+                if (op.Fields == null || op.Fields.Count == 0) return modified;
+
+                var existingMap = new Dictionary<string, XElement>(StringComparer.OrdinalIgnoreCase);
+                var existingOrder = new List<string>();
+                foreach (var c in rowElem.Elements().Where(e => e.Name.LocalName.Equals("cell", StringComparison.OrdinalIgnoreCase)))
+                {
+                    string cn = ((string)c.Attribute("name") ?? "").ToLowerInvariant().Trim();
+                    if (!string.IsNullOrEmpty(cn) && !existingMap.ContainsKey(cn))
+                    {
+                        existingMap[cn] = new XElement(c);
+                        existingOrder.Add(cn);
+                    }
+                }
+
+                var desiredOrder = new List<string>();
+                foreach (var f in op.Fields)
+                {
+                    string rf = ResolveFieldLogicalName(table, f);
+                    if (!string.IsNullOrWhiteSpace(rf) && !desiredOrder.Contains(rf, StringComparer.OrdinalIgnoreCase))
+                        desiredOrder.Add(rf);
+                }
+
+                // If the AI passed a single column or didn't include the primary name column at index 0,
+                // keep primaryName at index 0 unless desiredOrder already contains primaryName at another position!
+                if (!desiredOrder.Contains(primaryName, StringComparer.OrdinalIgnoreCase) && existingMap.ContainsKey(primaryName))
+                {
+                    desiredOrder.Insert(0, primaryName);
+                }
+
+                // Append all remaining existing columns (except createdon which stays at the end) so NOTHING is wiped!
+                foreach (var oldCol in existingOrder)
+                {
+                    if (oldCol == "createdon") continue;
+                    if (!desiredOrder.Contains(oldCol, StringComparer.OrdinalIgnoreCase))
+                        desiredOrder.Add(oldCol);
+                }
+
+                if (existingMap.ContainsKey("createdon") && !desiredOrder.Contains("createdon", StringComparer.OrdinalIgnoreCase))
+                {
+                    desiredOrder.Add("createdon");
+                }
+
+                rowElem.Elements().Where(e => e.Name.LocalName.Equals("cell", StringComparison.OrdinalIgnoreCase)).Remove();
+                foreach (var col in desiredOrder)
+                {
+                    if (existingMap.ContainsKey(col))
+                    {
+                        rowElem.Add(existingMap[col]);
+                    }
+                    else
+                    {
+                        rowElem.Add(new XElement("cell",
+                            new XAttribute("name", col),
+                            new XAttribute("width", GetDefaultWidthForAttribute(table, col, null).ToString())));
+                    }
+                }
+                return true;
+            }
+
+            // 8. STRICT REPLACE ALL COLUMNS (Only when user explicitly asks to wipe other columns)
+            if (action == "view_replace_all_columns_strict")
+            {
+                if (op.Fields == null || op.Fields.Count == 0) return modified;
+                rowElem.Elements().Where(e => e.Name.LocalName.Equals("cell", StringComparison.OrdinalIgnoreCase)).Remove();
+                var added = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+                foreach (var f in op.Fields)
+                {
+                    string rf = ResolveFieldLogicalName(table, f);
+                    if (!string.IsNullOrWhiteSpace(rf) && !added.Contains(rf))
+                    {
+                        rowElem.Add(new XElement("cell",
+                            new XAttribute("name", rf),
+                            new XAttribute("width", GetDefaultWidthForAttribute(table, rf, null).ToString())));
+                        added.Add(rf);
+                    }
+                }
+                return true;
+            }
+
+            // 9. RESTORE DEFAULT BUSINESS COLUMNS
+            if (action == "view_restore_default_business_columns")
+            {
+                if (table != null && table.Attributes != null)
+                {
+                    var createdOnCell = rowElem.Elements().FirstOrDefault(e =>
+                        e.Name.LocalName.Equals("cell", StringComparison.OrdinalIgnoreCase) &&
+                        string.Equals((string)e.Attribute("name"), "createdon", StringComparison.OrdinalIgnoreCase));
+
+                    foreach (var attr in table.Attributes)
+                    {
+                        if (attr == null || string.IsNullOrWhiteSpace(attr.SchemaName)) continue;
+                        if (string.Equals(attr.DataType, "MultilineText", StringComparison.OrdinalIgnoreCase)) continue;
+                        string col = attr.SchemaName.ToLowerInvariant().Trim();
+                        if (col == primaryKey || col == "createdon") continue;
+
+                        bool exists = rowElem.Elements().Any(e =>
+                            e.Name.LocalName.Equals("cell", StringComparison.OrdinalIgnoreCase) &&
+                            string.Equals((string)e.Attribute("name"), col, StringComparison.OrdinalIgnoreCase));
+
+                        if (!exists)
+                        {
+                            var cell = new XElement("cell",
+                                new XAttribute("name", col),
+                                new XAttribute("width", GetDefaultWidthForAttribute(table, col, null).ToString()));
+                            if (createdOnCell != null)
+                                createdOnCell.AddBeforeSelf(cell);
+                            else
+                                rowElem.Add(cell);
+                            modified = true;
+                        }
+                    }
+                }
+                return modified;
+            }
+
+            return modified;
+        }
+
+        public static void EnsureViewFetchAttributes(XDocument layoutDoc, XDocument fetchDoc, string primaryKey)
+        {
+            if (layoutDoc == null || fetchDoc == null) return;
+            var entityElem = fetchDoc.Descendants().FirstOrDefault(e => e.Name.LocalName.Equals("entity", StringComparison.OrdinalIgnoreCase));
+            if (entityElem == null) return;
+
+            var existingFetchAttrs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var a in entityElem.Elements().Where(e => e.Name.LocalName.Equals("attribute", StringComparison.OrdinalIgnoreCase)))
+            {
+                string an = (string)a.Attribute("name");
+                if (!string.IsNullOrWhiteSpace(an)) existingFetchAttrs.Add(an.Trim());
+            }
+
+            var layoutCols = layoutDoc.Descendants()
+                .Where(e => e.Name.LocalName.Equals("cell", StringComparison.OrdinalIgnoreCase))
+                .Select(c => ((string)c.Attribute("name") ?? "").ToLowerInvariant().Trim())
+                .Where(n => !string.IsNullOrEmpty(n) && !n.Contains("."))
+                .ToList();
+
+            if (!string.IsNullOrWhiteSpace(primaryKey) && !layoutCols.Contains(primaryKey, StringComparer.OrdinalIgnoreCase))
+            {
+                layoutCols.Add(primaryKey.ToLowerInvariant().Trim());
+            }
+
+            var firstNonAttr = entityElem.Elements().FirstOrDefault(e => !e.Name.LocalName.Equals("attribute", StringComparison.OrdinalIgnoreCase));
+            foreach (var col in layoutCols)
+            {
+                if (!existingFetchAttrs.Contains(col))
+                {
+                    var attrElem = new XElement("attribute", new XAttribute("name", col));
+                    if (firstNonAttr != null)
+                        firstNonAttr.AddBeforeSelf(attrElem);
+                    else
+                        entityElem.Add(attrElem);
+                    existingFetchAttrs.Add(col);
+                }
+            }
+        }
+
+        public static bool ApplySurgicalViewFetchXmlPatch(
+            XDocument fetchDoc,
+            XDocument layoutDoc,
+            TablePlan table,
+            AtomicOperationContract op,
+            string primaryKey,
+            string primaryName,
+            Func<string, string, string> optionValueResolver = null)
+        {
+            if (fetchDoc == null || op == null) return false;
+            var entityElem = fetchDoc.Descendants().FirstOrDefault(e => e.Name.LocalName.Equals("entity", StringComparison.OrdinalIgnoreCase));
+            if (entityElem == null) return false;
+
+            string action = (op.Op ?? "").Trim().ToLowerInvariant();
+            bool modified = false;
+
+            // --- SORTING OPERATIONS ---
+            if (action == "view_set_primary_sort" ||
+                (action == "set_view_sort_and_filter" && (!string.IsNullOrWhiteSpace(op.SortAttribute) || op.SortDescending.HasValue)))
+            {
+                string sortCol = ResolveFieldLogicalName(table, !string.IsNullOrWhiteSpace(op.SortAttribute) ? op.SortAttribute : op.Target);
+                if (!string.IsNullOrWhiteSpace(sortCol))
+                {
+                    bool desc = op.SortDescending.HasValue && op.SortDescending.Value;
+                    entityElem.Elements().Where(e => e.Name.LocalName.Equals("order", StringComparison.OrdinalIgnoreCase)).Remove();
+                    entityElem.Add(new XElement("order",
+                        new XAttribute("attribute", sortCol),
+                        new XAttribute("descending", desc ? "true" : "false")));
+                    modified = true;
+                }
+            }
+            else if (action == "view_add_secondary_sort")
+            {
+                string sortCol = ResolveFieldLogicalName(table, !string.IsNullOrWhiteSpace(op.SortAttribute) ? op.SortAttribute : op.Target);
+                if (!string.IsNullOrWhiteSpace(sortCol))
+                {
+                    bool desc = op.SortDescending.HasValue && op.SortDescending.Value;
+                    var existingOrder = entityElem.Elements().FirstOrDefault(e =>
+                        e.Name.LocalName.Equals("order", StringComparison.OrdinalIgnoreCase) &&
+                        string.Equals((string)e.Attribute("attribute"), sortCol, StringComparison.OrdinalIgnoreCase));
+                    if (existingOrder != null) existingOrder.Remove();
+                    entityElem.Add(new XElement("order",
+                        new XAttribute("attribute", sortCol),
+                        new XAttribute("descending", desc ? "true" : "false")));
+                    modified = true;
+                }
+            }
+            else if (action == "view_clear_sorts")
+            {
+                entityElem.Elements().Where(e => e.Name.LocalName.Equals("order", StringComparison.OrdinalIgnoreCase)).Remove();
+                entityElem.Add(new XElement("order",
+                    new XAttribute("attribute", primaryName),
+                    new XAttribute("descending", "false")));
+                return true;
+            }
+
+            // Ensure root <filter type="and"> container exists for filter operations
+            XElement rootFilter = entityElem.Elements().FirstOrDefault(e => e.Name.LocalName.Equals("filter", StringComparison.OrdinalIgnoreCase));
+
+            // --- CLEAR / REMOVE FILTER OPERATIONS ---
+            if (action == "view_clear_all_custom_filters")
+            {
+                entityElem.Elements().Where(e => e.Name.LocalName.Equals("filter", StringComparison.OrdinalIgnoreCase)).Remove();
+                entityElem.Add(new XElement("filter",
+                    new XAttribute("type", "and"),
+                    new XElement("condition",
+                        new XAttribute("attribute", "statecode"),
+                        new XAttribute("operator", "eq"),
+                        new XAttribute("value", "0"))));
+                return true;
+            }
+
+            if (action == "view_remove_filter_on_field")
+            {
+                string targetCol = ResolveFieldLogicalName(table, op.Target);
+                if (!string.IsNullOrWhiteSpace(targetCol))
+                {
+                    var conds = entityElem.Descendants()
+                        .Where(e => e.Name.LocalName.Equals("condition", StringComparison.OrdinalIgnoreCase) &&
+                                    string.Equals((string)e.Attribute("attribute"), targetCol, StringComparison.OrdinalIgnoreCase))
+                        .ToList();
+                    foreach (var c in conds)
+                    {
+                        c.Remove();
+                        modified = true;
+                    }
+                }
+                return modified;
+            }
+
+            // --- RAW FILTER XML SNIPPET ---
+            if (!string.IsNullOrWhiteSpace(op.FilterXml))
+            {
+                try
+                {
+                    var snippet = XElement.Parse(op.FilterXml.Trim());
+                    if (rootFilter == null)
+                    {
+                        rootFilter = new XElement("filter", new XAttribute("type", "and"));
+                        entityElem.Add(rootFilter);
+                    }
+                    if (snippet.Name.LocalName.Equals("filter", StringComparison.OrdinalIgnoreCase))
+                    {
+                        string fType = (string)snippet.Attribute("type") ?? "and";
+                        if (string.Equals(fType, "or", StringComparison.OrdinalIgnoreCase))
+                        {
+                            rootFilter.Add(snippet);
+                        }
+                        else
+                        {
+                            foreach (var child in snippet.Elements())
+                                rootFilter.Add(new XElement(child));
+                        }
+                    }
+                    else if (snippet.Name.LocalName.Equals("condition", StringComparison.OrdinalIgnoreCase))
+                    {
+                        rootFilter.Add(snippet);
+                    }
+                    modified = true;
+                }
+                catch { }
+            }
+
+            // --- STRUCTURED FILTER OPERATIONS ---
+            bool isFilterOp =
+                action == "view_add_filter_condition" ||
+                action == "view_add_text_filter" ||
+                action == "view_add_numeric_range_filter" ||
+                action == "view_add_date_range_filter" ||
+                action == "view_add_relative_date_filter" ||
+                action == "view_add_in_values_filter" ||
+                action == "view_add_null_check_filter" ||
+                action == "view_add_or_filter_group" ||
+                (action == "set_view_sort_and_filter" &&
+                 (!string.IsNullOrWhiteSpace(op.FilterOperator) || !string.IsNullOrWhiteSpace(op.FilterValue) ||
+                  !string.IsNullOrWhiteSpace(op.StartDate) || !string.IsNullOrWhiteSpace(op.EndDate) ||
+                  op.MinValue.HasValue || op.MaxValue.HasValue ||
+                  (op.Conditions != null && op.Conditions.Count > 0)));
+
+            if (!isFilterOp) return modified;
+
+            if (rootFilter == null)
+            {
+                rootFilter = new XElement("filter", new XAttribute("type", "and"));
+                entityElem.Add(rootFilter);
+            }
+
+            XElement targetFilterGroup = rootFilter;
+            if (action == "view_add_or_filter_group" || string.Equals(op.LogicalGroup, "or", StringComparison.OrdinalIgnoreCase))
+            {
+                targetFilterGroup = new XElement("filter", new XAttribute("type", "or"));
+                rootFilter.Add(targetFilterGroup);
+            }
+
+            // Process explicit list of conditions if provided
+            if (op.Conditions != null && op.Conditions.Count > 0)
+            {
+                foreach (var cond in op.Conditions)
+                {
+                    if (cond == null || string.IsNullOrWhiteSpace(cond.Attribute)) continue;
+                    string col = ResolveFieldLogicalName(table, cond.Attribute);
+                    if (AddStructuredConditionsToFilter(targetFilterGroup, table, col, cond.Operator, cond.Value, cond.Values, cond.MinValue, cond.MaxValue, cond.StartDate, cond.EndDate, optionValueResolver))
+                    {
+                        modified = true;
+                    }
+                }
+            }
+
+            // Process primary single-target filter parameters on op
+            string primaryFilterCol = !string.IsNullOrWhiteSpace(op.Target)
+                ? ResolveFieldLogicalName(table, op.Target)
+                : (!string.IsNullOrWhiteSpace(op.TriggerField) ? ResolveFieldLogicalName(table, op.TriggerField) : null);
+
+            if (!string.IsNullOrWhiteSpace(primaryFilterCol))
+            {
+                string rawOp = !string.IsNullOrWhiteSpace(op.FilterOperator) ? op.FilterOperator : op.OperatorType;
+                if (action == "view_add_null_check_filter" && string.IsNullOrWhiteSpace(rawOp)) rawOp = "not-null";
+                if (action == "view_add_in_values_filter") rawOp = "in";
+
+                var listVals = (op.Options != null && op.Options.Count > 0)
+                    ? op.Options
+                    : (op.TriggerValues != null && op.TriggerValues.Count > 0 ? op.TriggerValues : null);
+
+                if (AddStructuredConditionsToFilter(
+                    targetFilterGroup,
+                    table,
+                    primaryFilterCol,
+                    rawOp,
+                    op.FilterValue,
+                    listVals,
+                    op.MinValue,
+                    op.MaxValue,
+                    op.StartDate,
+                    op.EndDate,
+                    optionValueResolver))
+                {
+                    modified = true;
+                }
+            }
+
+            return modified;
+        }
+
+        private static bool AddStructuredConditionsToFilter(
+            XElement filterContainer,
+            TablePlan table,
+            string colLogical,
+            string rawOperator,
+            string rawValue,
+            List<string> multiValues,
+            decimal? minValue,
+            decimal? maxValue,
+            string startDate,
+            string endDate,
+            Func<string, string, string> optionValueResolver)
+        {
+            if (filterContainer == null || string.IsNullOrWhiteSpace(colLogical)) return false;
+            bool added = false;
+
+            // Remove any previous conflicting condition on the exact same column if inside an 'and' group
+            string groupType = (string)filterContainer.Attribute("type") ?? "and";
+
+            // 1. Date Range (StartDate & EndDate)
+            if (!string.IsNullOrWhiteSpace(startDate))
+            {
+                filterContainer.Add(new XElement("condition",
+                    new XAttribute("attribute", colLogical),
+                    new XAttribute("operator", "on-or-after"),
+                    new XAttribute("value", NormalizeDateValue(startDate))));
+                added = true;
+            }
+            if (!string.IsNullOrWhiteSpace(endDate))
+            {
+                filterContainer.Add(new XElement("condition",
+                    new XAttribute("attribute", colLogical),
+                    new XAttribute("operator", "on-or-before"),
+                    new XAttribute("value", NormalizeDateValue(endDate))));
+                added = true;
+            }
+
+            // 2. Numeric / Money Range (MinValue & MaxValue)
+            if (minValue.HasValue)
+            {
+                string minOp = string.Equals(rawOperator, "gt", StringComparison.OrdinalIgnoreCase) ||
+                               string.Equals(rawOperator, "greater_than", StringComparison.OrdinalIgnoreCase)
+                    ? "gt" : "ge";
+                filterContainer.Add(new XElement("condition",
+                    new XAttribute("attribute", colLogical),
+                    new XAttribute("operator", minOp),
+                    new XAttribute("value", minValue.Value.ToString(CultureInfo.InvariantCulture))));
+                added = true;
+            }
+            if (maxValue.HasValue)
+            {
+                string maxOp = string.Equals(rawOperator, "lt", StringComparison.OrdinalIgnoreCase) ||
+                               string.Equals(rawOperator, "less_than", StringComparison.OrdinalIgnoreCase)
+                    ? "lt" : "le";
+                filterContainer.Add(new XElement("condition",
+                    new XAttribute("attribute", colLogical),
+                    new XAttribute("operator", maxOp),
+                    new XAttribute("value", maxValue.Value.ToString(CultureInfo.InvariantCulture))));
+                added = true;
+            }
+
+            if (added && string.IsNullOrWhiteSpace(rawValue) && (multiValues == null || multiValues.Count == 0))
+            {
+                return true;
+            }
+
+            string opClean = NormalizeFetchOperator(rawOperator);
+
+            // 3. Value-less operators (null, not-null, today, yesterday, tomorrow, this-week, this-month, this-year, etc.)
+            if (IsValuelessFetchOperator(opClean))
+            {
+                filterContainer.Add(new XElement("condition",
+                    new XAttribute("attribute", colLogical),
+                    new XAttribute("operator", opClean)));
+                return true;
+            }
+
+            // 4. Multi-value 'in' / 'not-in' operator
+            if ((opClean == "in" || opClean == "not-in") || (multiValues != null && multiValues.Count > 1))
+            {
+                var vals = new List<string>();
+                if (multiValues != null && multiValues.Count > 0) vals.AddRange(multiValues);
+                else if (!string.IsNullOrWhiteSpace(rawValue))
+                    vals.AddRange(rawValue.Split(new[] { ',', ';' }, StringSplitOptions.RemoveEmptyEntries).Select(s => s.Trim()));
+
+                if (vals.Count > 0)
+                {
+                    var condElem = new XElement("condition",
+                        new XAttribute("attribute", colLogical),
+                        new XAttribute("operator", opClean == "not-in" ? "not-in" : "in"));
+                    foreach (var v in vals)
+                    {
+                        string resolved = ResolveFilterValueForColumn(table, colLogical, v, optionValueResolver);
+                        condElem.Add(new XElement("value", resolved));
+                    }
+                    filterContainer.Add(condElem);
+                    return true;
+                }
+            }
+
+            // 5. Single value operator
+            string singleVal = !string.IsNullOrWhiteSpace(rawValue)
+                ? rawValue.Trim()
+                : (multiValues != null && multiValues.Count == 1 ? multiValues[0].Trim() : null);
+
+            if (!string.IsNullOrWhiteSpace(singleVal))
+            {
+                string resolvedVal = ResolveFilterValueForColumn(table, colLogical, singleVal, optionValueResolver);
+                string finalOp = opClean;
+
+                if (rawOperator != null)
+                {
+                    string ro = rawOperator.Trim().ToLowerInvariant();
+                    if (ro == "contains" || ro == "like")
+                    {
+                        finalOp = "like";
+                        if (!resolvedVal.StartsWith("%")) resolvedVal = "%" + resolvedVal;
+                        if (!resolvedVal.EndsWith("%")) resolvedVal = resolvedVal + "%";
+                    }
+                    else if (ro == "not_contains" || ro == "not-like")
+                    {
+                        finalOp = "not-like";
+                        if (!resolvedVal.StartsWith("%")) resolvedVal = "%" + resolvedVal;
+                        if (!resolvedVal.EndsWith("%")) resolvedVal = resolvedVal + "%";
+                    }
+                    else if (ro == "begins_with" || ro == "begins-with" || ro == "startswith" || ro == "starts_with")
+                    {
+                        finalOp = "begins-with";
+                    }
+                    else if (ro == "ends_with" || ro == "ends-with" || ro == "endswith")
+                    {
+                        finalOp = "ends-with";
+                    }
+                }
+
+                if (finalOp == "on" || finalOp == "on-or-after" || finalOp == "on-or-before")
+                {
+                    resolvedVal = NormalizeDateValue(resolvedVal);
+                }
+
+                filterContainer.Add(new XElement("condition",
+                    new XAttribute("attribute", colLogical),
+                    new XAttribute("operator", finalOp),
+                    new XAttribute("value", resolvedVal)));
+                return true;
+            }
+
+            return added;
+        }
+
+        private static string ResolveFilterValueForColumn(
+            TablePlan table,
+            string colLogical,
+            string rawValue,
+            Func<string, string, string> optionValueResolver)
+        {
+            if (string.IsNullOrWhiteSpace(rawValue)) return string.Empty;
+            string clean = rawValue.Trim();
+
+            var attr = FindAttribute(table, colLogical);
+            if (attr != null && string.Equals(attr.DataType, "Boolean", StringComparison.OrdinalIgnoreCase))
+            {
+                if (clean.Equals("true", StringComparison.OrdinalIgnoreCase) ||
+                    clean.Equals("yes", StringComparison.OrdinalIgnoreCase) ||
+                    clean.Equals("oui", StringComparison.OrdinalIgnoreCase) ||
+                    clean == "1")
+                    return "1";
+                if (clean.Equals("false", StringComparison.OrdinalIgnoreCase) ||
+                    clean.Equals("no", StringComparison.OrdinalIgnoreCase) ||
+                    clean.Equals("non", StringComparison.OrdinalIgnoreCase) ||
+                    clean == "0")
+                    return "0";
+            }
+
+            if (optionValueResolver != null)
+            {
+                string resolved = optionValueResolver(colLogical, clean);
+                if (!string.IsNullOrWhiteSpace(resolved))
+                    return resolved;
+            }
+
+            // Offline fallback for Choice options if ChoiceOptions are known on AttributePlan (100000000 + index)
+            int dummyInt;
+            if (attr != null && string.Equals(attr.DataType, "Choice", StringComparison.OrdinalIgnoreCase) &&
+                !int.TryParse(clean, out dummyInt) && attr.ChoiceOptions != null && attr.ChoiceOptions.Count > 0)
+            {
+                for (int i = 0; i < attr.ChoiceOptions.Count; i++)
+                {
+                    if (string.Equals(attr.ChoiceOptions[i].Trim(), clean, StringComparison.OrdinalIgnoreCase) ||
+                        DiffEngine.NormalizeForMatching(attr.ChoiceOptions[i]) == DiffEngine.NormalizeForMatching(clean))
+                    {
+                        return (100000000 + i).ToString();
+                    }
+                }
+            }
+
+            return clean;
+        }
+
+        private static string NormalizeDateValue(string input)
+        {
+            if (string.IsNullOrWhiteSpace(input)) return DateTime.UtcNow.ToString("yyyy-MM-dd");
+            DateTime dt;
+            if (DateTime.TryParse(input.Trim(), CultureInfo.InvariantCulture, DateTimeStyles.None, out dt) ||
+                DateTime.TryParse(input.Trim(), out dt))
+            {
+                return dt.ToString("yyyy-MM-dd");
+            }
+            return input.Trim();
+        }
+
+        private static string NormalizeFetchOperator(string rawOp)
+        {
+            if (string.IsNullOrWhiteSpace(rawOp)) return "eq";
+            string s = rawOp.Trim().ToLowerInvariant().Replace("_", "-");
+            if (s == "equals" || s == "==" || s == "=") return "eq";
+            if (s == "not-equals" || s == "!=" || s == "<>") return "ne";
+            if (s == "greater-than" || s == ">") return "gt";
+            if (s == "greater-or-equal" || s == "greater-than-or-equal" || s == ">=") return "ge";
+            if (s == "less-than" || s == "<") return "lt";
+            if (s == "less-or-equal" || s == "less-than-or-equal" || s == "<=") return "le";
+            if (s == "contains") return "like";
+            if (s == "not-contains") return "not-like";
+            if (s == "is-null" || s == "empty") return "null";
+            if (s == "is-not-null" || s == "not-empty" || s == "filled") return "not-null";
+            if (s == "after" || s == "from" || s == "start" || s == "starts-at") return "on-or-after";
+            if (s == "before" || s == "to" || s == "end" || s == "ends-at") return "on-or-before";
+            return s;
+        }
+
+        private static bool IsValuelessFetchOperator(string fetchOp)
+        {
+            return fetchOp == "null" || fetchOp == "not-null" ||
+                   fetchOp == "today" || fetchOp == "yesterday" || fetchOp == "tomorrow" ||
+                   fetchOp == "this-week" || fetchOp == "last-week" || fetchOp == "next-week" ||
+                   fetchOp == "this-month" || fetchOp == "last-month" || fetchOp == "next-month" ||
+                   fetchOp == "this-year" || fetchOp == "last-year" || fetchOp == "next-year";
+        }
+    }
+}
+

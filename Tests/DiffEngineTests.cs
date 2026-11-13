@@ -378,6 +378,111 @@ namespace DataverseAI.TextToSolution.Tests
                 assert(false, "Test 9 Exception: " + ex.Message);
             }
 
+            // Test 10: Multi-Action Remove Field + Rename Attribute Label (Capacité Max -> Capacité mini)
+            try
+            {
+                var desired = new MainFormDesiredStateResponse();
+                desired.RemovedAttributes.Add("dxc_code");
+                desired.UpdatedAttributes.Add(new UpdatedAttributeContract
+                {
+                    LogicalName = "dxc_name",
+                    DisplayName = "Capacité mini"
+                });
+
+                var valResult = ModificationValidator.ValidateMainFormResponse(desired, testTable, null);
+                assert(valResult.IsValid, "Test 10a: Validator passes multi-action remove + rename with no tabs");
+
+                var diff = DiffEngine.ComputeMainFormDiff(testTable, desired);
+                bool hasRemove = diff.Changes.Any(c => c.Type == ChangeType.RemoveField && c.TargetElement == "dxc_code");
+                bool hasRename = diff.Changes.Any(c => c.Type == ChangeType.UpdateAttribute && c.TargetElement == "dxc_name" && c.Description.Contains("Capacité mini"));
+                assert(hasRemove && hasRename, "Test 10b: DiffEngine emits both RemoveField and UpdateAttribute in one ChangeSet");
+            }
+            catch (Exception ex)
+            {
+                assert(false, "Test 10 Exception: " + ex.Message);
+            }
+
+            // Test 11: Drop-and-Recreate Column Type Conversion (Note de gestion: Text -> Choice [1, 2, 4] keeping same technical name)
+            try
+            {
+                var desired = new MainFormDesiredStateResponse();
+                desired.NewAttributes.Add(new NewAttributeContract
+                {
+                    LogicalName = "dxc_code", // Existing Text attribute on testTable
+                    DisplayName = "Note de gestion",
+                    DataType = "Choice",
+                    ChoiceOptions = new List<string> { "1", "2", "4" }
+                });
+
+                var diff = DiffEngine.ComputeMainFormDiff(testTable, desired);
+                bool hasRecreate = diff.Changes.Any(c => c.Type == ChangeType.RecreateAttribute && c.TargetElement == "dxc_code" && c.Description.Contains("1, 2, 4"));
+                assert(hasRecreate, "Test 11: DiffEngine detects existing logicalName with new DataType and emits RecreateAttribute (Drop & Recreate)");
+            }
+            catch (Exception ex)
+            {
+                assert(false, "Test 11 Exception: " + ex.Message);
+            }
+
+            // Test 12: 4 Real-World Legal Case Scenarios (Visibility + Clear, Section Hiding + Option Filter, HTML5 Dashboard + Seeding)
+            try
+            {
+                var desired = new MainFormDesiredStateResponse();
+                desired.AtomicOperations.Add(new AtomicOperationContract
+                {
+                    Op = "add_field_visibility_rule",
+                    Target = "dxc_montantjuge",
+                    TriggerField = "dxc_naturedemande",
+                    TriggerValues = new List<string> { "مختلطة", "ذات طابع مالي" },
+                    Visible = true,
+                    ClearValueWhenHidden = true
+                });
+                desired.AtomicOperations.Add(new AtomicOperationContract
+                {
+                    Op = "add_section_or_tab_visibility_rule",
+                    Fields = new List<string> { "إجراءات التحقيق", "تبليغ المقررات القضائية", "ملف التنفيذ" },
+                    TriggerField = "dxc_phase",
+                    TriggerValues = new List<string> { "النقض" },
+                    Visible = false
+                });
+                desired.AtomicOperations.Add(new AtomicOperationContract
+                {
+                    Op = "add_dynamic_option_filter_rule",
+                    Target = "dxc_action",
+                    TriggerField = "dxc_phase",
+                    TriggerValues = new List<string> { "النقض" },
+                    Options = new List<string> { "التبليغ", "التبليغ والتنفيد", "إستئناف", "النقض" }
+                });
+                desired.AtomicOperations.Add(new AtomicOperationContract
+                {
+                    Op = "create_html_dashboard_webresource",
+                    Target = "dxc_appeal_deadlines.html",
+                    DisplayName = "أجال الطعن"
+                });
+                desired.AtomicOperations.Add(new AtomicOperationContract
+                {
+                    Op = "seed_sample_records",
+                    RecordCount = 10
+                });
+
+                var diff = DiffEngine.ComputeMainFormDiff(testTable, desired);
+                assert(diff.Changes.Count == 5, "Test 12a: DiffEngine translates all 5 multi-domain atomic operations into PlannedChanges");
+
+                string fnVis, trigVis;
+                string jsVis = DataverseAtomicArsenal.SynthesizeFieldVisibilityRuleJs(testTable, desired.AtomicOperations[0], out fnVis, out trigVis);
+                assert(jsVis.Contains("setVisible(shouldShow)") && jsVis.Contains("attr.setValue(null)"), "Test 12b: Field visibility rule JS toggles visibility and clears stale value when hidden");
+
+                string fnOpt, trigOpt;
+                string jsOpt = DataverseAtomicArsenal.SynthesizeDynamicOptionFilterRuleJs(testTable, desired.AtomicOperations[2], out fnOpt, out trigOpt);
+                assert(jsOpt.Contains("removeOption") && jsOpt.Contains("التبليغ"), "Test 12c: Dynamic option filter rule JS uses removeOption without deleting metadata");
+
+                string htmlDash = DataverseAtomicArsenal.SynthesizeHtmlDashboardWebResource(testTable, desired.AtomicOperations[3], "dxc");
+                assert(htmlDash.Contains("remDays <= 3") && htmlDash.Contains("setFilter('week'"), "Test 12d: HTML5 Deadline Dashboard includes date filters, day grouping, and <= 3 days urgent highlighting");
+            }
+            catch (Exception ex)
+            {
+                assert(false, "Test 12 Exception: " + ex.Message);
+            }
+
             logAction(string.Format("=== Unit Tests Complete: {0} Passed, {1} Failed ===", passed, failed));
             if (failed > 0)
             {

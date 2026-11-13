@@ -6,6 +6,7 @@ using DataverseAI.TextToSolution.AppCode.Models;
 using DataverseAI.TextToSolution.AppCode.Models.Modification;
 using DataverseAI.TextToSolution.AppCode.Models.Modification.Contracts;
 using DataverseAI.TextToSolution.AppCode.Services;
+using DataverseAI.TextToSolution.AppCode.Services.Modification;
 using ChangeType = DataverseAI.TextToSolution.AppCode.Models.Modification.ChangeType;
 
 namespace DataverseAI.TextToSolution.Tests
@@ -310,6 +311,156 @@ namespace DataverseAI.TextToSolution.Tests
             assert(subgridRow != null && subgridRow.Elements("cell").Count() == 1, "Test 4b: Subgrid occupies its own dedicated row (1 cell)");
             var subCell = subgridRow != null ? subgridRow.Element("cell") : null;
             assert(subCell != null && (string)subCell.Attribute("colspan") == "3", "Test 4c: Subgrid cell has colspan='3' matching section columns");
+
+            // -------------------------------------------------------------
+            // TEST 5: Attribute Rename, Type Conversion (Choice ClassID), & HTML5 Dashboard Embedding
+            // -------------------------------------------------------------
+            var doc5 = XDocument.Parse(RealisticFormXml);
+            var multiChangeSet = new ChangeSet
+            {
+                TableLogicalName = "account",
+                Changes = new List<PlannedChange>
+                {
+                    new PlannedChange
+                    {
+                        Type = ChangeType.UpdateAttribute,
+                        Scope = ModificationScope.Metadata,
+                        TargetElement = "name",
+                        Description = "Rename Account Name to شعبة الملف",
+                        Metadata = new UpdatedAttributeContract { LogicalName = "name", DisplayName = "شعبة الملف" }
+                    },
+                    new PlannedChange
+                    {
+                        Type = ChangeType.RecreateAttribute,
+                        Scope = ModificationScope.Metadata,
+                        TargetElement = "accountnumber",
+                        Description = "Convert accountnumber to Choice [1, 2, 4]",
+                        Metadata = new NewAttributeContract { LogicalName = "accountnumber", DisplayName = "Note de gestion", DataType = "Choice", ChoiceOptions = new List<string> { "1", "2", "4" } }
+                    },
+                    new PlannedChange
+                    {
+                        Type = ChangeType.CreateHtmlDashboard,
+                        Scope = ModificationScope.MainForm,
+                        TargetElement = "dxc_deadline_dashboard.html",
+                        TargetSection = "sec_details",
+                        Description = "Embed HTML5 Appeal Deadline Dashboard",
+                        Metadata = new AtomicOperationContract { Op = "create_html_dashboard_webresource", Target = "dxc_deadline_dashboard.html", DisplayName = "أجال الطعن" }
+                    }
+                }
+            };
+            bool mod5 = deployer.ApplyMainFormChangeSetToXml(doc5, multiChangeSet, table, plan);
+            assert(mod5, "Test 5a: Multi-action XML patch reports modified == true");
+
+            var nameCell5 = doc5.Descendants("cell").FirstOrDefault(c => c.Descendants("control").Any(ctrl => (string)ctrl.Attribute("datafieldname") == "name"));
+            string nameLabel5 = nameCell5 != null ? (string)nameCell5.Descendants("label").First().Attribute("description") : "";
+            assert(nameLabel5 == "شعبة الملف", "Test 5b: UpdateAttribute updates cell label description to 'شعبة الملف' in form XML");
+
+            var accNumCtrl5 = doc5.Descendants("control").FirstOrDefault(ctrl => (string)ctrl.Attribute("datafieldname") == "accountnumber");
+            assert(accNumCtrl5 != null && (string)accNumCtrl5.Attribute("classid") == "{3EF39988-22BB-4f0b-BBBE-64B5A3748AEE}", "Test 5c: RecreateAttribute updates control classid to Choice Picklist ClassID");
+
+            var dashCtrl5 = doc5.Descendants("control").FirstOrDefault(ctrl => (string)ctrl.Attribute("classid") == "{9FDF5F91-88B1-47f4-AD53-C11EFC01A01D}");
+            assert(dashCtrl5 != null && dashCtrl5.Descendants("Url").Any(u => u.Value == "dxc_deadline_dashboard.html"), "Test 5d: CreateHtmlDashboard embeds HTML5 WebResource control in section");
+
+            // -------------------------------------------------------------
+            // TEST 6: Surgical View Column Positioning (2nd Column Preserving All Existing Columns + Auto-Heal)
+            // -------------------------------------------------------------
+            var parcTable = new TablePlan
+            {
+                SchemaName = "dxc_parcindustriel",
+                DisplayName = "Parc Industriel",
+                PrimaryAttributeName = "dxc_name",
+                Attributes = new List<AttributePlan>
+                {
+                    new AttributePlan { SchemaName = "dxc_name", DisplayName = "Nom du Parc Industriel", DataType = "Text" },
+                    new AttributePlan { SchemaName = "dxc_codeparc", DisplayName = "Code Unique du Parc", DataType = "Text" },
+                    new AttributePlan { SchemaName = "dxc_region", DisplayName = "Région", DataType = "Choice", ChoiceOptions = new List<string> { "Casablanca-Settat", "Rabat-Salé-Kénitra" } },
+                    new AttributePlan { SchemaName = "dxc_superficietotale", DisplayName = "Superficie Totale (ha)", DataType = "Decimal" },
+                    new AttributePlan { SchemaName = "dxc_budgetamenagement", DisplayName = "Budget d'Aménagement Alloué (MAD)", DataType = "Money" },
+                    new AttributePlan { SchemaName = "dxc_capacitemaxentreprises", DisplayName = "Capacité mini", DataType = "WholeNumber" },
+                    new AttributePlan { SchemaName = "dxc_dateinauguration", DisplayName = "Date d'Inauguration", DataType = "DateTime" }
+                }
+            };
+
+            string viewLayout6 = @"<grid name=""resultset"" jump=""dxc_name"" select=""1"" icon=""1"" preview=""1"">
+  <row name=""result"" id=""dxc_parcindustrielid"">
+    <cell name=""dxc_name"" width=""200"" />
+    <cell name=""dxc_codeparc"" width=""140"" />
+    <cell name=""dxc_region"" width=""140"" />
+    <cell name=""dxc_superficietotale"" width=""120"" />
+    <cell name=""dxc_budgetamenagement"" width=""130"" />
+    <cell name=""dxc_capacitemaxentreprises"" width=""115"" />
+    <cell name=""createdon"" width=""125"" />
+  </row>
+</grid>";
+            string viewFetch6 = @"<fetch version=""1.0"" output-format=""xml-platform"" mapping=""logical"">
+  <entity name=""dxc_parcindustriel"">
+    <attribute name=""dxc_parcindustrielid"" />
+    <attribute name=""dxc_name"" />
+    <attribute name=""dxc_codeparc"" />
+    <attribute name=""dxc_region"" />
+    <attribute name=""dxc_superficietotale"" />
+    <attribute name=""dxc_budgetamenagement"" />
+    <attribute name=""dxc_capacitemaxentreprises"" />
+    <attribute name=""createdon"" />
+    <filter type=""and"">
+      <condition attribute=""statecode"" operator=""eq"" value=""0"" />
+    </filter>
+  </entity>
+</fetch>";
+
+            var move2ndOp = new AtomicOperationContract
+            {
+                Op = "view_insert_or_move_column_at_position",
+                Target = "Capacité mini",
+                ColumnPosition = 2
+            };
+            DataverseAtomicArsenal.ApplySurgicalViewPatch(parcTable, move2ndOp, ref viewLayout6, ref viewFetch6, null);
+
+            var cells6 = XDocument.Parse(viewLayout6).Descendants("cell").Select(c => (string)c.Attribute("name")).ToList();
+            assert(cells6.Count == 7, "Test 6a: Moving 'Capacité mini' to 2nd column preserves all 7 existing columns without wiping");
+            assert(cells6[0] == "dxc_name" && cells6[1] == "dxc_capacitemaxentreprises" && cells6[2] == "dxc_codeparc", "Test 6b: 'Capacité mini' (dxc_capacitemaxentreprises) is placed at index 1 (2nd column) right after dxc_name");
+
+            // Test 6c: Auto-healing a custom view that was previously wiped down to only 2 business columns
+            string wipedLayout = @"<grid name=""resultset"" jump=""dxc_name"" select=""1"" icon=""1"" preview=""1"">
+  <row name=""result"" id=""dxc_parcindustrielid"">
+    <cell name=""dxc_name"" width=""200"" />
+    <cell name=""dxc_capacitemaxentreprises"" width=""115"" />
+    <cell name=""createdon"" width=""125"" />
+  </row>
+</grid>";
+            string wipedFetch = viewFetch6;
+            DataverseAtomicArsenal.ApplySurgicalViewPatch(parcTable, move2ndOp, ref wipedLayout, ref wipedFetch, null);
+            var healedCells = XDocument.Parse(wipedLayout).Descendants("cell").Select(c => (string)c.Attribute("name")).ToList();
+            assert(healedCells.Count >= 6 && healedCells[1] == "dxc_capacitemaxentreprises", "Test 6c: Auto-heals previously wiped custom view and keeps 'Capacité mini' at 2nd column");
+
+            // -------------------------------------------------------------
+            // TEST 7: View FetchXML Filtering (Date Range, Choice Option Resolution & OR Group)
+            // -------------------------------------------------------------
+            var dateFilterOp = new AtomicOperationContract
+            {
+                Op = "view_add_date_range_filter",
+                Target = "Date d'Inauguration",
+                StartDate = "2026-01-01",
+                EndDate = "2026-12-31"
+            };
+            DataverseAtomicArsenal.ApplySurgicalViewPatch(parcTable, dateFilterOp, ref viewLayout6, ref viewFetch6, null);
+
+            var choiceFilterOp = new AtomicOperationContract
+            {
+                Op = "view_add_filter_condition",
+                Target = "Région",
+                FilterOperator = "eq",
+                FilterValue = "Rabat-Salé-Kénitra"
+            };
+            DataverseAtomicArsenal.ApplySurgicalViewPatch(parcTable, choiceFilterOp, ref viewLayout6, ref viewFetch6, null);
+
+            var fDoc7 = XDocument.Parse(viewFetch6);
+            var conds7 = fDoc7.Descendants("condition").ToList();
+            bool hasStartDate = conds7.Any(c => (string)c.Attribute("attribute") == "dxc_dateinauguration" && (string)c.Attribute("operator") == "on-or-after" && (string)c.Attribute("value") == "2026-01-01");
+            bool hasEndDate = conds7.Any(c => (string)c.Attribute("attribute") == "dxc_dateinauguration" && (string)c.Attribute("operator") == "on-or-before" && (string)c.Attribute("value") == "2026-12-31");
+            bool hasChoiceInt = conds7.Any(c => (string)c.Attribute("attribute") == "dxc_region" && (string)c.Attribute("operator") == "eq" && (string)c.Attribute("value") == "100000001");
+            assert(hasStartDate && hasEndDate, "Test 7a: view_add_date_range_filter adds on-or-after and on-or-before conditions to FetchXML");
+            assert(hasChoiceInt, "Test 7b: view_add_filter_condition resolves Choice label 'Rabat-Salé-Kénitra' to OptionSet integer value 100000001");
 
             Console.WriteLine(string.Format("=== XML Patcher Tests Complete: {0} Passed, {1} Failed ===", passed, failed));
             return failed;

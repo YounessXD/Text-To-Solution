@@ -68,6 +68,7 @@ namespace DataverseAI.TextToSolution.AppCode.Services.Modification
             {
                 foreach (var na in response.NewAttributes)
                 {
+                    if (na == null) continue;
                     if (!string.IsNullOrWhiteSpace(na.LogicalName))
                         validAttributes.Add(na.LogicalName.Trim());
                     if (!string.IsNullOrWhiteSpace(na.DisplayName))
@@ -75,11 +76,47 @@ namespace DataverseAI.TextToSolution.AppCode.Services.Modification
                 }
             }
 
+            // Add updated attributes (new display names and logical names)
+            if (response.UpdatedAttributes != null)
+            {
+                foreach (var ua in response.UpdatedAttributes)
+                {
+                    if (ua == null) continue;
+                    if (!string.IsNullOrWhiteSpace(ua.LogicalName))
+                        validAttributes.Add(ua.LogicalName.Trim());
+                    if (!string.IsNullOrWhiteSpace(ua.DisplayName))
+                        validAttributes.Add(ua.DisplayName.Trim());
+                }
+            }
+
+            // Add attributes created, recreated, or renamed via AtomicOperations
+            if (response.AtomicOperations != null)
+            {
+                foreach (var op in response.AtomicOperations)
+                {
+                    if (op == null || string.IsNullOrWhiteSpace(op.Op)) continue;
+                    string opName = op.Op.Trim().ToLowerInvariant();
+                    if (opName == "create_attribute" || opName == "recreate_attribute_change_type" ||
+                        opName == "rename_attribute_label" || opName == "create_lookup_relationship")
+                    {
+                        if (!string.IsNullOrWhiteSpace(op.Target))
+                            validAttributes.Add(op.Target.Trim());
+                        if (!string.IsNullOrWhiteSpace(op.DisplayName))
+                            validAttributes.Add(op.DisplayName.Trim());
+                    }
+                }
+            }
+
             if (response.MainForm.Tabs == null || response.MainForm.Tabs.Count == 0)
             {
-                // Empty tabs with no clarifications or new attributes is abnormal
-                if (result.Clarifications.Count == 0 && (response.NewAttributes == null || response.NewAttributes.Count == 0)
-                    && (response.RemovedAttributes == null || response.RemovedAttributes.Count == 0))
+                bool hasOtherChanges =
+                    (response.NewAttributes != null && response.NewAttributes.Count > 0) ||
+                    (response.UpdatedAttributes != null && response.UpdatedAttributes.Count > 0) ||
+                    (response.RemovedAttributes != null && response.RemovedAttributes.Count > 0) ||
+                    (response.DeletedAttributes != null && response.DeletedAttributes.Count > 0) ||
+                    (response.AtomicOperations != null && response.AtomicOperations.Count > 0);
+
+                if (result.Clarifications.Count == 0 && !hasOtherChanges)
                 {
                     result.Warnings.Add("The AI returned no form layout tabs or changes.");
                 }

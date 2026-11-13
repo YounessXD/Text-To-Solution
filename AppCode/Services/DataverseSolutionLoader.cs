@@ -463,6 +463,7 @@ namespace DataverseAI.TextToSolution.AppCode.Services
         {
             if (table == null) return;
             QueryAndParseMainForm(table, null);
+            QueryAndParseViews(table);
         }
 
         private void QueryAndParseMainForm(

@@ -2,9 +2,9 @@ Get-ChildItem "libs\*.dll" | ForEach-Object {
     [System.Reflection.Assembly]::LoadFrom($_.FullName) | Out-Null
 }
 
-$dll = Resolve-Path "bin\Debug\DataverseAI.TextToSolution.dll"
-if (-not (Test-Path $dll)) {
-    $dll = Resolve-Path "bin\Release\DataverseAI.TextToSolution.dll"
+$dll = Resolve-Path "bin\Release\DataverseAI.TextToSolution.dll" -ErrorAction SilentlyContinue
+if (-not $dll -or -not (Test-Path $dll)) {
+    $dll = Resolve-Path "bin\Debug\DataverseAI.TextToSolution.dll"
 }
 [System.Reflection.Assembly]::LoadFrom($dll) | Out-Null
 $action = [Action[string]]{

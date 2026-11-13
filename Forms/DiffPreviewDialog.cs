@@ -187,12 +187,20 @@ namespace DataverseAI.TextToSolution.Forms
 
                 var item = new ListViewItem(new[] { scopeStr, actionStr, target, desc });
 
-                if (chg.IsDeletion)
+                if (chg.Type == ChangeType.RecreateAttribute)
+                {
+                    item.ForeColor = Color.FromArgb(196, 81, 0); // Deep Amber/Orange for Drop & Recreate Type Conversion
+                    item.Font = new Font(_lvChanges.Font, FontStyle.Bold);
+                }
+                else if (chg.IsDeletion)
                 {
                     item.ForeColor = Color.FromArgb(209, 52, 56); // Red
                     item.Font = new Font(_lvChanges.Font, FontStyle.Bold);
                 }
-                else if (chg.Type == ChangeType.CreateSection || chg.Type == ChangeType.CreateTab || chg.Type == ChangeType.CreateSubgrid || chg.Type == ChangeType.CreateAttribute)
+                else if (chg.Type == ChangeType.CreateSection || chg.Type == ChangeType.CreateTab ||
+                         chg.Type == ChangeType.CreateSubgrid || chg.Type == ChangeType.CreateAttribute ||
+                         chg.Type == ChangeType.CreateTable || chg.Type == ChangeType.CreateLookupRelationship ||
+                         chg.Type == ChangeType.CreateHtmlDashboard || chg.Type == ChangeType.SeedSampleRecords)
                 {
                     item.ForeColor = Color.FromArgb(16, 124, 65); // Green
                 }

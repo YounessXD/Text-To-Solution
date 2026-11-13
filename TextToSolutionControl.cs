@@ -1301,9 +1301,20 @@ namespace DataverseAI.TextToSolution
                 // 1. Fetch fresh live state at planning time if connected to Dataverse
                 if (this.Service != null)
                 {
-                    _lblCopilotStatus.Text = string.Format("Fetching fresh live form XML for '{0}' from Dataverse...", targetTable.DisplayName);
-                    var loader = new DataverseSolutionLoader(this.Service, (msg, lvl) => { });
-                    loader.RefreshMainForm(targetTable);
+                    try
+                    {
+                        _lblCopilotStatus.Text = string.Format("Fetching fresh live form XML for '{0}' from Dataverse...", targetTable.DisplayName);
+                        var loader = new DataverseSolutionLoader(this.Service, (msg, lvl) => { });
+                        loader.RefreshMainForm(targetTable);
+                    }
+                    catch (Exception refreshEx)
+                    {
+                        AppendLogEntry(new DeploymentLogEntry
+                        {
+                            Message = string.Format("Notice: Could not refresh live form from Dataverse ({0}); planning against cached schema.", refreshEx.Message),
+                            Level = LogLevel.Warning
+                        });
+                    }
                 }
 
                 // 2. Call AI service to generate desired state layout patch
@@ -1409,9 +1420,36 @@ namespace DataverseAI.TextToSolution
             }
             catch (Exception ex)
             {
-                _lblCopilotStatus.Text = "Error applying AI changes: " + ex.Message;
-                _lblCopilotStatus.ForeColor = Color.Red;
-                MessageBox.Show("AI Copilot encountered an error:\n\n" + ex.Message, "Copilot Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                bool isNetworkOrEndpointError =
+                    ex is System.ServiceModel.EndpointNotFoundException ||
+                    ex is System.ServiceModel.CommunicationException ||
+                    ex is TimeoutException ||
+                    (ex.InnerException != null && (
+                        ex.InnerException is System.ServiceModel.EndpointNotFoundException ||
+                        ex.InnerException is System.ServiceModel.CommunicationException ||
+                        ex.InnerException is System.Net.WebException)) ||
+                    (ex.Message != null && ex.Message.IndexOf("no endpoint listening", StringComparison.OrdinalIgnoreCase) >= 0);
+
+                if (isNetworkOrEndpointError)
+                {
+                    _lblCopilotStatus.Text = "⚠️ Dataverse connection unreachable (check VPN / Reconnect in XrmToolBox).";
+                    _lblCopilotStatus.ForeColor = Color.FromArgb(209, 52, 56);
+                    MessageBox.Show(
+                        "Dataverse / CRM Server Connection Unreachable:\n\n" +
+                        ex.Message + "\n\n" +
+                        "💡 Troubleshooting:\n" +
+                        "1. Verify your VPN or corporate network connection to the CRM server (e.g. 10.100.1.51).\n" +
+                        "2. Click 'Connect' in the top-left XrmToolBox toolbar to refresh your active session.",
+                        "CRM Connection Lost / Unreachable",
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Warning);
+                }
+                else
+                {
+                    _lblCopilotStatus.Text = "Error applying AI changes: " + ex.Message;
+                    _lblCopilotStatus.ForeColor = Color.Red;
+                    MessageBox.Show("AI Copilot encountered an error:\n\n" + ex.Message, "Copilot Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                }
             }
             finally
             {
@@ -1422,14 +1460,16 @@ namespace DataverseAI.TextToSolution
         private void ApplyMainFormResponseToInMemoryLayout(TablePlan targetTable, MainFormDesiredStateResponse response)
         {
             if (targetTable == null || response == null) return;
+            if (targetTable.Attributes == null) targetTable.Attributes = new List<AttributePlan>();
 
-            // 1. Add any new attributes
+            // 1. Add or Recreate attributes from NewAttributes
             if (response.NewAttributes != null && response.NewAttributes.Count > 0)
             {
-                if (targetTable.Attributes == null) targetTable.Attributes = new List<AttributePlan>();
                 foreach (var na in response.NewAttributes)
                 {
-                    if (!targetTable.Attributes.Any(a => string.Equals(a.SchemaName, na.LogicalName, StringComparison.OrdinalIgnoreCase)))
+                    if (na == null || string.IsNullOrWhiteSpace(na.LogicalName)) continue;
+                    var existing = DataverseAtomicArsenal.FindAttribute(targetTable, na.LogicalName);
+                    if (existing == null)
                     {
                         targetTable.Attributes.Add(new AttributePlan
                         {
@@ -1442,13 +1482,118 @@ namespace DataverseAI.TextToSolution
                             Action = ComponentAction.Create
                         });
                     }
+                    else
+                    {
+                        if (!string.IsNullOrWhiteSpace(na.DisplayName)) existing.DisplayName = na.DisplayName;
+                        if (!string.IsNullOrWhiteSpace(na.DataType)) existing.DataType = na.DataType;
+                        existing.IsRequired = na.IsRequired;
+                        if (na.ChoiceOptions != null && na.ChoiceOptions.Count > 0) existing.ChoiceOptions = na.ChoiceOptions;
+                        existing.Action = ComponentAction.Update;
+                    }
+                }
+            }
+
+            // 1b. Apply UpdatedAttributes (Renames, Type Conversions, Option updates)
+            if (response.UpdatedAttributes != null && response.UpdatedAttributes.Count > 0)
+            {
+                foreach (var ua in response.UpdatedAttributes)
+                {
+                    if (ua == null) continue;
+                    var existing = DataverseAtomicArsenal.FindAttribute(targetTable, ua.LogicalName ?? ua.DisplayName);
+                    if (existing != null)
+                    {
+                        if (!string.IsNullOrWhiteSpace(ua.DisplayName)) existing.DisplayName = ua.DisplayName.Trim();
+                        if (!string.IsNullOrWhiteSpace(ua.NewDataType)) existing.DataType = ua.NewDataType.Trim();
+                        if (ua.IsRequired.HasValue) existing.IsRequired = ua.IsRequired.Value;
+                        if (ua.ChoiceOptions != null && ua.ChoiceOptions.Count > 0) existing.ChoiceOptions = ua.ChoiceOptions;
+                        if (ua.AddedOptions != null && ua.AddedOptions.Count > 0)
+                        {
+                            if (existing.ChoiceOptions == null) existing.ChoiceOptions = new List<string>();
+                            foreach (var ao in ua.AddedOptions)
+                            {
+                                if (!existing.ChoiceOptions.Contains(ao, StringComparer.OrdinalIgnoreCase))
+                                    existing.ChoiceOptions.Add(ao);
+                            }
+                        }
+                        if (ua.RemovedOptions != null && ua.RemovedOptions.Count > 0 && existing.ChoiceOptions != null)
+                        {
+                            var remSet = new HashSet<string>(ua.RemovedOptions, StringComparer.OrdinalIgnoreCase);
+                            existing.ChoiceOptions.RemoveAll(o => remSet.Contains(o));
+                        }
+                        existing.Action = ComponentAction.Update;
+                    }
+                }
+            }
+
+            // 1c. Apply AtomicOperations to in-memory attributes and ViewColumns
+            if (response.AtomicOperations != null && response.AtomicOperations.Count > 0)
+            {
+                foreach (var op in response.AtomicOperations)
+                {
+                    if (op == null || string.IsNullOrWhiteSpace(op.Op)) continue;
+                    string act = op.Op.Trim().ToLowerInvariant();
+                    if (act == "rename_attribute_label" || act == "recreate_attribute_change_type" || act == "change_attribute_type")
+                    {
+                        var existing = DataverseAtomicArsenal.FindAttribute(targetTable, op.Target);
+                        if (existing != null)
+                        {
+                            if (!string.IsNullOrWhiteSpace(op.DisplayName)) existing.DisplayName = op.DisplayName.Trim();
+                            if (!string.IsNullOrWhiteSpace(op.DataType)) existing.DataType = op.DataType.Trim();
+                            if (op.Options != null && op.Options.Count > 0) existing.ChoiceOptions = op.Options;
+                            existing.Action = ComponentAction.Update;
+                        }
+                    }
+                    else if (act.Contains("view") || op.ColumnPosition.HasValue)
+                    {
+                        string dummyLayout = null;
+                        string dummyFetch = null;
+                        if (targetTable.ViewColumns != null && targetTable.ViewColumns.Count > 0)
+                        {
+                            var row = new System.Xml.Linq.XElement("row",
+                                new System.Xml.Linq.XAttribute("name", "result"),
+                                new System.Xml.Linq.XAttribute("id", (targetTable.SchemaName ?? "record").ToLowerInvariant() + "id"));
+                            foreach (var vc in targetTable.ViewColumns)
+                            {
+                                row.Add(new System.Xml.Linq.XElement("cell",
+                                    new System.Xml.Linq.XAttribute("name", vc),
+                                    new System.Xml.Linq.XAttribute("width", "150")));
+                            }
+                            dummyLayout = new System.Xml.Linq.XDocument(new System.Xml.Linq.XElement("grid", row)).ToString();
+                        }
+                        DataverseAtomicArsenal.ApplySurgicalViewPatch(targetTable, op, ref dummyLayout, ref dummyFetch, null);
+                        if (!string.IsNullOrWhiteSpace(dummyLayout))
+                        {
+                            try
+                            {
+                                var lDoc = System.Xml.Linq.XDocument.Parse(dummyLayout);
+                                var cols = lDoc.Descendants("cell")
+                                    .Select(c => (string)c.Attribute("name"))
+                                    .Where(n => !string.IsNullOrWhiteSpace(n))
+                                    .ToList();
+                                if (cols.Count > 0) targetTable.ViewColumns = cols;
+                            }
+                            catch { }
+                        }
+                    }
                 }
             }
 
             // 2. Remove attributes
-            if (response.RemovedAttributes != null && response.RemovedAttributes.Count > 0)
+            var allRemovals = new List<string>();
+            if (response.RemovedAttributes != null) allRemovals.AddRange(response.RemovedAttributes);
+            if (response.DeletedAttributes != null)
             {
-                var removedSet = new HashSet<string>(response.RemovedAttributes, StringComparer.OrdinalIgnoreCase);
+                foreach (var da in response.DeletedAttributes)
+                {
+                    bool recreated = response.NewAttributes != null &&
+                        response.NewAttributes.Any(n => string.Equals(n.LogicalName, da, StringComparison.OrdinalIgnoreCase));
+                    if (!recreated) allRemovals.Add(da);
+                }
+            }
+
+            if (allRemovals.Count > 0)
+            {
+                var removedSet = new HashSet<string>(allRemovals, StringComparer.OrdinalIgnoreCase);
                 if (targetTable.Attributes != null)
                 {
                     targetTable.Attributes.RemoveAll(a => removedSet.Contains(a.SchemaName) || removedSet.Contains(a.DisplayName));

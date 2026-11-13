@@ -88,6 +88,25 @@ namespace DataverseAI.TextToSolution.AppCode.Services.Modification
             }
             sb.AppendLine();
 
+            sb.AppendLine("=== CURRENT LIVE PUBLIC VIEW (LIST VIEW) COLUMNS ===");
+            if (targetTable.ViewColumns != null && targetTable.ViewColumns.Count > 0)
+            {
+                for (int i = 0; i < targetTable.ViewColumns.Count; i++)
+                {
+                    string vCol = targetTable.ViewColumns[i];
+                    var matchedAttr = DataverseAtomicArsenal.FindAttribute(targetTable, vCol);
+                    string colLabel = matchedAttr != null && !string.IsNullOrWhiteSpace(matchedAttr.DisplayName)
+                        ? matchedAttr.DisplayName
+                        : vCol;
+                    sb.AppendLine(string.Format("  Column {0} (position={0}): {1} (Display: \"{2}\")", i + 1, vCol, colLabel));
+                }
+            }
+            else
+            {
+                sb.AppendLine("  (Default active public view columns)");
+            }
+            sb.AppendLine();
+
             if (relatedTables != null && relatedTables.Count > 0)
             {
                 sb.AppendLine("=== AVAILABLE CHILD TABLES FOR SUBGRIDS ===");
@@ -118,28 +137,99 @@ namespace DataverseAI.TextToSolution.AppCode.Services.Modification
             sb.AppendLine(string.Format("\"{0}\"", userInstruction != null ? userInstruction.Trim() : ""));
             sb.AppendLine();
 
-            sb.AppendLine("=== ARCHITECTURAL CONTRACT RULES (DECLARATIVE LAYOUT PATCH) ===");
-            sb.AppendLine("1. DECLARATIVE LAYOUT PATCH:");
-            sb.AppendLine("   - You only need to specify the sections and field rows that you are adding or changing.");
-            sb.AppendLine("   - Any untouched sections and fields currently on the form are preserved automatically by the system.");
-            sb.AppendLine("2. PRESERVING EXISTING TABS & SECTIONS (CRITICAL):");
-            sb.AppendLine("   - When placing or moving fields into an existing tab or section, you MUST use its EXACT internal 'name' from the CURRENT LIVE FORM LAYOUT above.");
-            sb.AppendLine("   - NEVER invent new tab or section names (like 'general' or 'gestion') if the tab or section already exists. Look up its exact internal 'name' (e.g. 'tab_general', 'sec_main', or GUID) and use that exact name.");
-            sb.AppendLine("   - Only declare a new tab or section if the user explicitly asks to CREATE a new one.");
-            sb.AppendLine("3. ROW & COLUMN PLACEMENT:");
-            sb.AppendLine("   - A section has a 'columns' count between 1 and 4.");
-            sb.AppendLine("   - 'rows' is a list of rows, where each row is a list of attribute logical names.");
-            sb.AppendLine("   - To place multiple fields side-by-side in one row, put their logical names in the same row array (e.g. [\"attr_1\", \"attr_2\"]) and ensure the section has sufficient columns.");
+            sb.AppendLine("=== ARCHITECTURAL CONTRACT & MULTI-ACTION ATOMIC ARSENAL ===");
+            sb.AppendLine("You are equipped with a full 50-primitive C# Atomic Execution Engine across Form XML, Table/Column Metadata, Client JavaScript Rules, Views, HTML5 Dashboards, SiteMap, and Sample Data Seeding.");
+            sb.AppendLine("You MUST compose multiple actions in a single response whenever the user's request requires multiple steps.");
+            sb.AppendLine();
+            sb.AppendLine("1. DECLARATIVE LAYOUT PATCH ('mainForm'):");
+            sb.AppendLine("   - Specify the sections and field rows that you are adding or changing.");
+            sb.AppendLine("   - Any untouched sections and fields currently on the form are preserved automatically.");
+            sb.AppendLine("   - When placing or moving fields into an existing tab or section, ALWAYS use its EXACT internal 'name' from the CURRENT LIVE FORM LAYOUT above.");
             sb.AppendLine("   - CRITICAL CONSTRAINT: The number of fields in any row MUST NOT exceed the section's 'columns' count (row.length <= section.columns).");
-            sb.AppendLine("4. ATTRIBUTE REFERENCING & LOOKUPS:");
-            sb.AppendLine("   - Every attribute listed in 'rows' must either be an existing attribute from the live table or be declared in 'newAttributes'.");
-            sb.AppendLine("   - For lookup fields, ALWAYS use the logical attribute schema name (e.g. 'dxc_comptegestionnaireid'), NEVER the OData navigation property with leading underscore or trailing '_value'.");
-            sb.AppendLine("   - If the user asks for a field that does not exist, declare it in 'newAttributes' with logicalName (prefixed with " + prefix + "_), displayName, and dataType.");
+            sb.AppendLine();
+            sb.AppendLine("2. RENAMING ATTRIBUTES & UPDATING METADATA ('updatedAttributes' or 'atomicOperations'):");
+            sb.AppendLine("   - You HAVE FULL CAPABILITY to rename existing attribute labels (updating both Table Metadata DisplayName across all Views/Nav and Form XML labels) while preserving all existing Choice options.");
+            sb.AppendLine("   - To rename a field label (e.g. changing 'Capacité Max d\\'Entreprises' to 'Capacité mini' or 'طبيعة الملف' to 'شعبة الملف'), add an entry in 'updatedAttributes' with {\"logicalName\": \"<existing_schema_name>\", \"displayName\": \"<new_label>\"} OR add an atomic operation {\"op\": \"rename_attribute_label\", \"target\": \"<existing_schema_name>\", \"displayName\": \"<new_label>\"}.");
+            sb.AppendLine("   - NEVER refuse or ask for clarification saying attribute labels cannot be renamed!");
+            sb.AppendLine();
+            sb.AppendLine("3. CHANGING AN EXISTING ATTRIBUTE'S DATA TYPE (DROP & RECREATE WITH SAME LOGICAL NAME):");
+            sb.AppendLine("   - You HAVE FULL CAPABILITY to change the data type of an existing attribute while keeping the exact same technical/logical name (the engine automatically unbinds it from the form, drops the old column metadata, recreates it with the new dataType and options, and re-places it on the form).");
+            sb.AppendLine("   - To change a field's type (e.g. changing 'Note de gestion' from Text to Choice with options [1, 2, 4]), use ANY of:");
+            sb.AppendLine("     a) 'updatedAttributes': [{\"logicalName\": \"dxc_notedegestion\", \"displayName\": \"Note de gestion\", \"newDataType\": \"Choice\", \"choiceOptions\": [\"1\", \"2\", \"4\"]}]");
+            sb.AppendLine("     b) 'atomicOperations': [{\"op\": \"recreate_attribute_change_type\", \"target\": \"dxc_notedegestion\", \"displayName\": \"Note de gestion\", \"dataType\": \"Choice\", \"options\": [\"1\", \"2\", \"4\"]}]");
+            sb.AppendLine("     c) 'deletedAttributes': [\"dxc_notedegestion\"] combined with 'newAttributes': [{\"logicalName\": \"dxc_notedegestion\", \"displayName\": \"Note de gestion\", \"dataType\": \"Choice\", \"choiceOptions\": [\"1\", \"2\", \"4\"]}]");
+            sb.AppendLine("   - NUMERIC CHOICE OPTIONS RULE: If the user provides numbers like [1, 2, 4] for Choice options, automatically convert them to string labels [\"1\", \"2\", \"4\"]. NEVER ask the user to provide text labels for numeric options!");
+            sb.AppendLine();
+            sb.AppendLine("4. DYNAMIC CLIENT RULES, VISIBILITY, OPTION FILTERING, DASHBOARDS & DATA ('atomicOperations'):");
+            sb.AppendLine("   Use 'atomicOperations' to execute any combination of the following 50 atomic operations:");
+            sb.AppendLine("   [Metadata & Schema]");
+            sb.AppendLine("   - \"create_attribute\": { \"target\": \"logicalName\", \"displayName\": \"...\", \"dataType\": \"Text|Choice|Money|...\", \"options\": [...] }");
+            sb.AppendLine("   - \"rename_attribute_label\": { \"target\": \"logicalName\", \"displayName\": \"New Label\" }");
+            sb.AppendLine("   - \"update_attribute_requirement\": { \"target\": \"logicalName\", \"required\": true|false }");
+            sb.AppendLine("   - \"update_string_max_length\": { \"target\": \"logicalName\", \"maxLength\": 500 }");
+            sb.AppendLine("   - \"recreate_attribute_change_type\": { \"target\": \"logicalName\", \"displayName\": \"...\", \"dataType\": \"Choice\", \"options\": [\"1\",\"2\",\"4\"], \"section\": \"...\" }");
+            sb.AppendLine("   - \"delete_attribute_metadata\": { \"target\": \"logicalName\" }");
+            sb.AppendLine("   - \"add_choice_options\": { \"target\": \"logicalName\", \"options\": [\"OptA\", \"OptB\"] }");
+            sb.AppendLine("   - \"remove_choice_options\": { \"target\": \"logicalName\", \"options\": [\"OptA\"] }");
+            sb.AppendLine("   - \"rename_choice_option\": { \"target\": \"logicalName\", \"oldOptionLabel\": \"Old\", \"newOptionLabel\": \"New\" }");
+            sb.AppendLine("   - \"create_table\": { \"target\": \"logicalName\", \"displayName\": \"...\" }");
+            sb.AppendLine("   - \"rename_table\": { \"target\": \"logicalName\", \"displayName\": \"...\" }");
+            sb.AppendLine("   - \"delete_table\": { \"target\": \"logicalName\" }");
+            sb.AppendLine("   - \"create_lookup_relationship\": { \"target\": \"lookupLogicalName\", \"displayName\": \"...\", \"parentEntity\": \"account\" }");
+            sb.AppendLine("   - \"delete_relationship\": { \"relationshipName\": \"...\" }");
+            sb.AppendLine("   [Form XML Structure & Controls]");
+            sb.AppendLine("   - \"add_tab\" / \"rename_tab\" / \"set_tab_visibility\" / \"delete_tab\": { \"tab\": \"tabName\", \"displayName\": \"...\", \"visible\": true|false }");
+            sb.AppendLine("   - \"add_section\" / \"rename_section\" / \"set_section_columns\" / \"set_section_visibility\" / \"delete_section\": { \"section\": \"secName\", \"tab\": \"tabName\", \"displayName\": \"...\", \"columns\": 2, \"visible\": true|false }");
+            sb.AppendLine("   - \"place_fields_in_row\" / \"move_field_to_section\" / \"remove_field_from_form\": { \"section\": \"secName\", \"fields\": [\"f1\", \"f2\"], \"target\": \"fieldLogicalName\" }");
+            sb.AppendLine("   - \"rename_form_field_label\": { \"target\": \"fieldLogicalName\", \"displayName\": \"New Label\" }");
+            sb.AppendLine("   - \"set_form_field_readonly\" / \"set_form_field_visibility\" / \"set_form_field_label_visibility\": { \"target\": \"fieldLogicalName\", \"disabled\": true|false, \"visible\": true|false, \"showLabel\": true|false }");
+            sb.AppendLine("   - \"add_subgrid\" / \"remove_subgrid\": { \"target\": \"subgridName\", \"section\": \"secName\", \"parentEntity\": \"childTableLogicalName\", \"displayName\": \"...\" }");
+            sb.AppendLine("   - \"add_header_field\" / \"remove_header_field\": { \"target\": \"fieldLogicalName\" }");
+            sb.AppendLine("   - \"embed_webresource_on_form\": { \"target\": \"webresourceName\", \"section\": \"secName\", \"displayName\": \"...\" }");
+            sb.AppendLine("   [Client JavaScript, Events & Business Rules]");
+            sb.AppendLine("   - \"add_field_visibility_rule\": { \"target\": \"fieldToToggle\", \"triggerField\": \"natureField\", \"triggerValues\": [\"مختلطة\", \"ذات طابع مالي\"], \"visible\": true, \"clearValueWhenHidden\": true }");
+            sb.AppendLine("   - \"add_section_or_tab_visibility_rule\": { \"fields\": [\"إجراءات التحقيق\", \"تبليغ المقررات القضائية\", \"ملف التنفيذ\"], \"triggerField\": \"phaseField\", \"triggerValues\": [\"النقض\"], \"visible\": false }");
+            sb.AppendLine("   - \"add_dynamic_option_filter_rule\": { \"target\": \"choiceFieldToFilter\", \"triggerField\": \"phaseField\", \"triggerValues\": [\"النقض\"], \"options\": [\"التبليغ\", \"التبليغ والتنفيد\", \"إستئناف\", \"النقض\"] }");
+            sb.AppendLine("   - \"add_field_validation_rule\": { \"target\": \"fieldLogicalName\", \"minValue\": 0, \"maxValue\": 100, \"regexPattern\": \"...\", \"errorMessage\": \"...\" }");
+            sb.AppendLine("   - \"upsert_js_function\" / \"delete_js_function\": { \"functionName\": \"...\", \"jsCode\": \"function ...\" }");
+            sb.AppendLine("   - \"bind_form_event\" / \"unbind_form_event\": { \"eventType\": \"onload|onsave|onchange\", \"target\": \"fieldLogicalName\", \"functionName\": \"...\" }");
+            sb.AppendLine("   [Public Views (List Views), Surgical Column Positioning & FetchXML Filtering Arsenal (25 View Primitives)]");
+            sb.AppendLine("   CRITICAL VIEW RULE: When adding, moving, or positioning a column in the View List (e.g. \"make 'Capacité mini' the 2nd column\"), ALWAYS preserve all existing columns in the view! Use 'view_insert_or_move_column_at_position' (1-based columnPosition) or 'view_move_column_before'/'view_move_column_after'. NEVER wipe out the other columns!");
+            sb.AppendLine("   - \"view_insert_or_move_column_at_position\": { \"target\": \"fieldLogicalName\", \"columnPosition\": 2, \"width\": 150 }  (1-based index: 1=first column, 2=second column, etc. Preserves all other view columns!)");
+            sb.AppendLine("   - \"view_move_column_before\": { \"target\": \"fieldLogicalName\", \"referenceColumn\": \"otherFieldLogicalName\", \"width\": 150 }");
+            sb.AppendLine("   - \"view_move_column_after\": { \"target\": \"fieldLogicalName\", \"referenceColumn\": \"otherFieldLogicalName\", \"width\": 150 }");
+            sb.AppendLine("   - \"view_add_column\" (or \"add_view_column\"): { \"target\": \"fieldLogicalName\", \"columnPosition\": 2, \"width\": 150 }");
+            sb.AppendLine("   - \"view_remove_column\" (or \"remove_view_column\"): { \"target\": \"fieldLogicalName\" }");
+            sb.AppendLine("   - \"view_set_column_width\": { \"target\": \"fieldLogicalName\", \"width\": 200 }");
+            sb.AppendLine("   - \"view_swap_columns\": { \"target\": \"col1LogicalName\", \"referenceColumn\": \"col2LogicalName\" }");
+            sb.AppendLine("   - \"view_reorder_columns_preserving_rest\" (or \"reorder_view_columns\"): { \"fields\": [\"col1\", \"col2\"] } (Places listed columns in front in exact order while keeping all remaining existing view columns after them!)");
+            sb.AppendLine("   - \"view_replace_all_columns_strict\": { \"fields\": [\"col1\", \"col2\", \"col3\"] } (ONLY use if the user explicitly asks to remove all other columns and show ONLY these columns)");
+            sb.AppendLine("   - \"view_restore_default_business_columns\": {} (Restores all business columns of the table into the view)");
+            sb.AppendLine("   - \"view_set_primary_sort\" (or \"set_view_sort_and_filter\"): { \"sortAttribute\": \"fieldLogicalName\", \"sortDescending\": false }");
+            sb.AppendLine("   - \"view_add_secondary_sort\": { \"sortAttribute\": \"fieldLogicalName\", \"sortDescending\": true }");
+            sb.AppendLine("   - \"view_clear_sorts\": {}");
+            sb.AppendLine("   - \"view_add_filter_condition\": { \"target\": \"fieldLogicalName\", \"filterOperator\": \"eq|ne|gt|ge|lt|le|like|not-like|begins-with|ends-with|null|not-null\", \"filterValue\": \"...\" } (Choice labels are automatically resolved to integer option values!)");
+            sb.AppendLine("   - \"view_add_text_filter\": { \"target\": \"fieldLogicalName\", \"filterOperator\": \"contains|begins-with|ends-with|eq\", \"filterValue\": \"search text\" }");
+            sb.AppendLine("   - \"view_add_numeric_range_filter\": { \"target\": \"fieldLogicalName\", \"minValue\": 100, \"maxValue\": 5000 }");
+            sb.AppendLine("   - \"view_add_date_range_filter\": { \"target\": \"dateFieldLogicalName\", \"startDate\": \"2026-01-01\", \"endDate\": \"2026-12-31\" } (Supports startDate only, endDate only, or both)");
+            sb.AppendLine("   - \"view_add_relative_date_filter\": { \"target\": \"dateFieldLogicalName\", \"filterOperator\": \"today|yesterday|tomorrow|this-week|this-month|this-year|last-x-days|next-x-days\", \"filterValue\": \"7\" }");
+            sb.AppendLine("   - \"view_add_in_values_filter\": { \"target\": \"fieldLogicalName\", \"triggerValues\": [\"Val1\", \"Val2\"] }");
+            sb.AppendLine("   - \"view_add_null_check_filter\": { \"target\": \"fieldLogicalName\", \"filterOperator\": \"not-null|null\" }");
+            sb.AppendLine("   - \"view_add_or_filter_group\": { \"logicalGroup\": \"or|and\", \"conditions\": [ { \"attribute\": \"f1\", \"operator\": \"eq\", \"value\": \"v1\" }, { \"attribute\": \"f2\", \"operator\": \"ge\", \"value\": \"100\" } ] }");
+            sb.AppendLine("   - \"view_remove_filter_on_field\": { \"target\": \"fieldLogicalName\" }");
+            sb.AppendLine("   - \"view_clear_all_custom_filters\": {}");
+            sb.AppendLine("   - \"view_create_custom_public_view\": { \"viewName\": \"Custom View Name\", \"fields\": [\"col1\", \"col2\"], \"sortAttribute\": \"...\", \"isDefault\": false }");
+            sb.AppendLine("   - \"view_rename_or_set_default\": { \"viewName\": \"New View Name\", \"isDefault\": true }");
+            sb.AppendLine("   [HTML5 Dashboards, SiteMap & Data Seeding]");
+            sb.AppendLine("   - \"create_html_dashboard_webresource\": { \"target\": \"dxc_deadline_dashboard.html\", \"displayName\": \"أجال الطعن\", \"section\": \"...\", \"fields\": [\"dxc_name\", \"...\"], \"sortAttribute\": \"...\" }");
+            sb.AppendLine("   - \"add_sitemap_subarea\" / \"remove_sitemap_subarea\": { \"target\": \"entityOrWebResource\", \"displayName\": \"...\", \"areaTitle\": \"...\", \"groupTitle\": \"...\" }");
+            sb.AppendLine("   - \"seed_sample_records\" / \"bulk_update_records\" / \"delete_sample_records\": { \"recordCount\": 10, \"records\": [...] }");
+            sb.AppendLine();
             sb.AppendLine("5. REMOVALS:");
-            sb.AppendLine("   - If the user explicitly asks to remove or delete a field from the form, list its logical name in 'removedAttributes'.");
-            sb.AppendLine("   - Do NOT put fields in 'removedAttributes' unless the user explicitly requested deletion.");
+            sb.AppendLine("   - To remove a field from the form layout only, list its logical name in 'removedAttributes'.");
+            sb.AppendLine("   - To permanently delete a column from the table metadata, list its logical name in 'deletedAttributes'.");
             sb.AppendLine("6. CLARIFICATIONS:");
-            sb.AppendLine("   - If the instruction is contradictory, ambiguous, or impossible to resolve, add clarifying questions to 'clarifications'.");
+            sb.AppendLine("   - Leave 'clarifications' as an empty array [] unless the user prompt is completely unintelligible. Always execute the requested changes using the arsenal above.");
             sb.AppendLine("7. OUTPUT FORMAT:");
             sb.AppendLine("   - Return ONLY a valid JSON object matching the JSON schema below. No markdown backticks, no explanatory prose.");
             sb.AppendLine();
@@ -219,9 +309,104 @@ namespace DataverseAI.TextToSolution.AppCode.Services.Modification
         ""required"": [""logicalName"", ""displayName"", ""dataType""]
       }
     },
+    ""updatedAttributes"": {
+      ""type"": ""array"",
+      ""items"": {
+        ""type"": ""object"",
+        ""properties"": {
+          ""logicalName"": { ""type"": ""string"" },
+          ""displayName"": { ""type"": ""string"" },
+          ""description"": { ""type"": ""string"" },
+          ""newDataType"": { ""type"": ""string"" },
+          ""isRequired"": { ""type"": ""boolean"" },
+          ""maxLength"": { ""type"": ""integer"" },
+          ""choiceOptions"": { ""type"": ""array"", ""items"": { ""type"": ""string"" } },
+          ""addedOptions"": { ""type"": ""array"", ""items"": { ""type"": ""string"" } },
+          ""removedOptions"": { ""type"": ""array"", ""items"": { ""type"": ""string"" } }
+        },
+        ""required"": [""logicalName""]
+      }
+    },
     ""removedAttributes"": {
       ""type"": ""array"",
       ""items"": { ""type"": ""string"" }
+    },
+    ""deletedAttributes"": {
+      ""type"": ""array"",
+      ""items"": { ""type"": ""string"" }
+    },
+    ""atomicOperations"": {
+      ""type"": ""array"",
+      ""items"": {
+        ""type"": ""object"",
+        ""properties"": {
+          ""op"": { ""type"": ""string"" },
+          ""target"": { ""type"": ""string"" },
+          ""section"": { ""type"": ""string"" },
+          ""tab"": { ""type"": ""string"" },
+          ""displayName"": { ""type"": ""string"" },
+          ""description"": { ""type"": ""string"" },
+          ""dataType"": { ""type"": ""string"" },
+          ""columns"": { ""type"": ""integer"" },
+          ""visible"": { ""type"": ""boolean"" },
+          ""disabled"": { ""type"": ""boolean"" },
+          ""required"": { ""type"": ""boolean"" },
+          ""showLabel"": { ""type"": ""boolean"" },
+          ""maxLength"": { ""type"": ""integer"" },
+          ""options"": { ""type"": ""array"", ""items"": { ""type"": ""string"" } },
+          ""oldOptionLabel"": { ""type"": ""string"" },
+          ""newOptionLabel"": { ""type"": ""string"" },
+          ""fields"": { ""type"": ""array"", ""items"": { ""type"": ""string"" } },
+          ""triggerField"": { ""type"": ""string"" },
+          ""triggerValues"": { ""type"": ""array"", ""items"": { ""type"": ""string"" } },
+          ""operatorType"": { ""type"": ""string"" },
+          ""clearValueWhenHidden"": { ""type"": ""boolean"" },
+          ""functionName"": { ""type"": ""string"" },
+          ""jsCode"": { ""type"": ""string"" },
+          ""eventType"": { ""type"": ""string"" },
+          ""passExecutionContext"": { ""type"": ""boolean"" },
+          ""regexPattern"": { ""type"": ""string"" },
+          ""minValue"": { ""type"": ""number"" },
+          ""maxValue"": { ""type"": ""number"" },
+          ""errorMessage"": { ""type"": ""string"" },
+          ""htmlContent"": { ""type"": ""string"" },
+          ""parentEntity"": { ""type"": ""string"" },
+          ""relationshipName"": { ""type"": ""string"" },
+          ""width"": { ""type"": ""integer"" },
+          ""columnPosition"": { ""type"": ""integer"" },
+          ""referenceColumn"": { ""type"": ""string"" },
+          ""sortAttribute"": { ""type"": ""string"" },
+          ""sortDescending"": { ""type"": ""boolean"" },
+          ""filterXml"": { ""type"": ""string"" },
+          ""filterOperator"": { ""type"": ""string"" },
+          ""filterValue"": { ""type"": ""string"" },
+          ""startDate"": { ""type"": ""string"" },
+          ""endDate"": { ""type"": ""string"" },
+          ""logicalGroup"": { ""type"": ""string"" },
+          ""viewName"": { ""type"": ""string"" },
+          ""isDefault"": { ""type"": ""boolean"" },
+          ""conditions"": {
+            ""type"": ""array"",
+            ""items"": {
+              ""type"": ""object"",
+              ""properties"": {
+                ""attribute"": { ""type"": ""string"" },
+                ""operator"": { ""type"": ""string"" },
+                ""value"": { ""type"": ""string"" },
+                ""values"": { ""type"": ""array"", ""items"": { ""type"": ""string"" } },
+                ""minValue"": { ""type"": ""number"" },
+                ""maxValue"": { ""type"": ""number"" },
+                ""startDate"": { ""type"": ""string"" },
+                ""endDate"": { ""type"": ""string"" }
+              }
+            }
+          },
+          ""areaTitle"": { ""type"": ""string"" },
+          ""groupTitle"": { ""type"": ""string"" },
+          ""recordCount"": { ""type"": ""integer"" }
+        },
+        ""required"": [""op""]
+      }
     },
     ""clarifications"": {
       ""type"": ""array"",
