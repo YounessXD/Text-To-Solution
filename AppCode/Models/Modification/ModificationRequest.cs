@@ -11,7 +11,8 @@ namespace DataverseAI.TextToSolution.AppCode.Models.Modification
         OtherForms = 1 << 2,
         Metadata = 1 << 3,
         Formulas = 1 << 4,
-        JavaScript = 1 << 5
+        JavaScript = 1 << 5,
+        BusinessRules = 1 << 6
     }
 
     public class ModificationRequest

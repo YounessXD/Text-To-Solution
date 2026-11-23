@@ -445,6 +445,7 @@ namespace DataverseAI.TextToSolution.AppCode.Models
             ThenActionsSummary = string.Empty;
             ElseActionsSummary = string.Empty;
             RawMetaJson = string.Empty;
+            RawXaml = string.Empty;
             IsNativeWorkflow = false;
             Action = ComponentAction.Unchanged;
         }
@@ -458,6 +459,7 @@ namespace DataverseAI.TextToSolution.AppCode.Models
         public string ThenActionsSummary { get; set; }
         public string ElseActionsSummary { get; set; }
         public string RawMetaJson { get; set; }
+        public string RawXaml { get; set; }
         public bool IsNativeWorkflow { get; set; }
         public Guid? WorkflowId { get; set; }
         public ComponentAction Action { get; set; }

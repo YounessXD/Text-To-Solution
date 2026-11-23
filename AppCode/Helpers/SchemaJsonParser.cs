@@ -1614,7 +1614,12 @@ namespace DataverseAI.TextToSolution.AppCode.Helpers
                     if (!string.IsNullOrEmpty(fnName) && FindFunctionBlock(code, fnName, out startPos, out endPos))
                     {
                         int extendedEnd = FindWindowBindingEnd(code, fnName, endPos);
-                        code = code.Substring(0, startPos) + code.Substring(extendedEnd);
+                        // Also consume trailing semicolon or comma if any
+                        while (extendedEnd < code.Length && (code[extendedEnd] == ';' || code[extendedEnd] == ','))
+                        {
+                            extendedEnd++;
+                        }
+                        code = (code.Substring(0, startPos).TrimEnd() + "\r\n\r\n" + code.Substring(extendedEnd).TrimStart()).Trim();
                     }
                 }
             }
@@ -1628,16 +1633,34 @@ namespace DataverseAI.TextToSolution.AppCode.Helpers
             endPos = -1;
             if (string.IsNullOrEmpty(code) || string.IsNullOrEmpty(functionName)) return false;
 
-            string pattern = @"\bfunction\s+" + Regex.Escape(functionName) + @"\s*\([^)]*\)\s*\{";
-            var match = Regex.Match(code, pattern);
-            if (!match.Success)
+            string escaped = Regex.Escape(functionName);
+            string[] patterns = new[]
             {
-                string pattern2 = @"\b(var|let|const)\s+" + Regex.Escape(functionName) + @"\s*=\s*(?:async\s+)?function\s*\([^)]*\)\s*\{";
-                match = Regex.Match(code, pattern2);
+                @"\bfunction\s+" + escaped + @"\s*\([^)]*\)\s*\{",
+                @"\b(?:var|let|const)\s+" + escaped + @"\s*=\s*(?:async\s+)?function\s*\([^)]*\)\s*\{",
+                @"(?:^|[\r\n;])\s*(?:window\s*\.\s*)?" + escaped + @"\s*=\s*(?:async\s+)?function\s*\([^)]*\)\s*\{",
+                @"\b" + escaped + @"\s*:\s*(?:async\s+)?function\s*\([^)]*\)\s*\{",
+                @"(?:\b(?:var|let|const)\s+|(?:^|[\r\n;])\s*(?:window\s*\.\s*)?)" + escaped + @"\s*=\s*(?:async\s+)?(?:\([^)]*\)|[a-zA-Z_$][\w$]*)\s*=>\s*\{"
+            };
+
+            Match match = null;
+            foreach (var p in patterns)
+            {
+                var m = Regex.Match(code, p);
+                if (m.Success)
+                {
+                    match = m;
+                    break;
+                }
             }
-            if (!match.Success) return false;
+            if (match == null || !match.Success) return false;
 
             startPos = match.Index;
+            // Don't strip a preceding newline or semicolon matched as anchor
+            while (startPos < match.Index + match.Length && (code[startPos] == '\r' || code[startPos] == '\n' || code[startPos] == ';' || char.IsWhiteSpace(code[startPos])))
+            {
+                startPos++;
+            }
             int braceIndex = match.Index + match.Length - 1;
 
             int depth = 0;

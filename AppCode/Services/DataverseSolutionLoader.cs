@@ -651,6 +651,8 @@ namespace DataverseAI.TextToSolution.AppCode.Services
                         string lib = (string)hElem.Attribute("libraryName");
                         bool passContext = string.Equals((string)hElem.Attribute("passExecutionContext"), "true", StringComparison.OrdinalIgnoreCase);
 
+                        if (!string.IsNullOrWhiteSpace(lib)) linkedLibraries.Add(lib.Trim());
+
                         if (!string.IsNullOrEmpty(fn))
                         {
                             eventHandlers.Add(new ScriptEventHandlerPlan
@@ -663,6 +665,12 @@ namespace DataverseAI.TextToSolution.AppCode.Services
                             });
                         }
                     }
+                }
+
+                // Clear stale scripts if no libraries are linked during RefreshMainForm
+                if (webResourcesMap == null && linkedLibraries.Count == 0)
+                {
+                    table.ClientScripts = new List<ClientScriptPlan>();
                 }
 
                 // Associate scripts with table (fetch live if webResourcesMap was not pre-loaded, e.g. during RefreshMainForm)
@@ -744,7 +752,7 @@ namespace DataverseAI.TextToSolution.AppCode.Services
                     {
                         var wfQ = new QueryExpression("workflow")
                         {
-                            ColumnSet = new ColumnSet("workflowid", "name", "description", "category", "statecode", "primaryentity")
+                            ColumnSet = new ColumnSet("workflowid", "name", "description", "xaml", "category", "statecode", "primaryentity")
                         };
                         wfQ.Criteria.AddCondition("primaryentity", ConditionOperator.Equal, table.SchemaName.ToLowerInvariant().Trim());
                         wfQ.Criteria.AddCondition("type", ConditionOperator.Equal, 1); // 1 = Definition
@@ -753,26 +761,111 @@ namespace DataverseAI.TextToSolution.AppCode.Services
                         catFilter.AddCondition("category", ConditionOperator.Equal, 4); // 4 = Business Process Flow
                         wfQ.Criteria.AddFilter(catFilter);
 
-                        var wfResults = _service.RetrieveMultiple(wfQ);
+                        EntityCollection wfResults = null;
+                        try
+                        {
+                            var wfQFull = new QueryExpression("workflow")
+                            {
+                                ColumnSet = new ColumnSet("workflowid", "name", "description", "xaml", "clientdata", "uidata", "category", "statecode", "statuscode", "scope", "mode", "businessprocesstype", "rendererobjecttypecode", "primaryentity")
+                            };
+                            wfQFull.Criteria = wfQ.Criteria;
+                            wfResults = _service.RetrieveMultiple(wfQFull);
+                        }
+                        catch
+                        {
+                            wfResults = _service.RetrieveMultiple(wfQ);
+                        }
+
+                        var diagEntries = new List<object>();
                         foreach (var wf in wfResults.Entities)
                         {
                             string wfName = wf.GetAttributeValue<string>("name") ?? "Business Rule";
                             string wfDesc = wf.GetAttributeValue<string>("description") ?? "";
+                            string wfXaml = wf.GetAttributeValue<string>("xaml") ?? "";
                             int cat = GetOptionSetValue(wf, "category");
-                            if (!rules.Any(r => string.Equals(r.Name, wfName, StringComparison.OrdinalIgnoreCase)))
+
+                            if (cat == 2)
                             {
-                                rules.Add(new BusinessRulePlan
+                                try
                                 {
-                                    RuleId = "wf_" + wf.Id.ToString("N").Substring(0, 8),
-                                    Name = wfName,
-                                    Description = !string.IsNullOrWhiteSpace(wfDesc)
-                                        ? wfDesc
-                                        : (cat == 4 ? "Active Business Process Flow (BPF)" : "Active Dataverse Business Rule (PBL)"),
-                                    IsNativeWorkflow = true,
-                                    WorkflowId = wf.Id,
-                                    Action = ComponentAction.Unchanged
-                                });
+                                    var ptList = new List<object>();
+                                    var ptQ = new QueryExpression("processtrigger")
+                                    {
+                                        ColumnSet = new ColumnSet(true)
+                                    };
+                                    ptQ.Criteria.AddCondition("processid", ConditionOperator.Equal, wf.Id);
+                                    foreach (var pt in _service.RetrieveMultiple(ptQ).Entities)
+                                    {
+                                        var fRef = pt.GetAttributeValue<EntityReference>("formid");
+                                        var pSc = pt.GetAttributeValue<OptionSetValue>("scope");
+                                        var cType = pt.GetAttributeValue<OptionSetValue>("controltype");
+                                        ptList.Add(new
+                                        {
+                                            Id = pt.Id,
+                                            Event = pt.GetAttributeValue<string>("event"),
+                                            ControlName = pt.GetAttributeValue<string>("controlname"),
+                                            ControlType = cType != null ? (int?)cType.Value : null,
+                                            Scope = pSc != null ? (int?)pSc.Value : null,
+                                            FormId = fRef != null ? (Guid?)fRef.Id : null,
+                                            PrimaryEntityTypeCode = pt.GetAttributeValue<string>("primaryentitytypecode"),
+                                            MethodId = pt.Contains("methodid") ? pt["methodid"] : null
+                                        });
+                                    }
+                                    diagEntries.Add(new
+                                    {
+                                        WorkflowId = wf.Id,
+                                        Name = wfName,
+                                        Description = wfDesc,
+                                        Category = cat,
+                                        StateCode = GetOptionSetValue(wf, "statecode"),
+                                        StatusCode = GetOptionSetValue(wf, "statuscode"),
+                                        Scope = GetOptionSetValue(wf, "scope"),
+                                        Mode = GetOptionSetValue(wf, "mode"),
+                                        BusinessProcessType = GetOptionSetValue(wf, "businessprocesstype"),
+                                        RendererObjectTypeCode = wf.GetAttributeValue<string>("rendererobjecttypecode"),
+                                        ClientData = wf.GetAttributeValue<string>("clientdata"),
+                                        UiData = wf.GetAttributeValue<string>("uidata"),
+                                        Xaml = wfXaml,
+                                        ProcessTriggers = ptList
+                                    });
+                                }
+                                catch { }
                             }
+
+                            var parsedWfRule = DataverseAtomicArsenal.ParseBusinessRuleFromWorkflowEntity(
+                                table, wfName, wfDesc, wfXaml, wf.Id, cat);
+
+                            var existingMatch = rules.FirstOrDefault(r =>
+                                string.Equals(r.Name, wfName, StringComparison.OrdinalIgnoreCase) ||
+                                string.Equals(r.RuleId, parsedWfRule.RuleId, StringComparison.OrdinalIgnoreCase));
+
+                            if (existingMatch != null)
+                            {
+                                existingMatch.IsNativeWorkflow = true;
+                                existingMatch.WorkflowId = wf.Id;
+                                if (!string.IsNullOrWhiteSpace(wfXaml))
+                                {
+                                    existingMatch.RawXaml = wfXaml;
+                                }
+                            }
+                            else
+                            {
+                                rules.Add(parsedWfRule);
+                            }
+                        }
+
+                        if (diagEntries.Count > 0)
+                        {
+                            try
+                            {
+                                string diagPath = System.IO.Path.Combine(
+                                    SolutionHistoryService.GetHistoryRootDirectory(),
+                                    "br_diagnostics_" + table.SchemaName.ToLowerInvariant().Trim() + ".json");
+                                System.IO.File.WriteAllText(
+                                    diagPath,
+                                    Newtonsoft.Json.JsonConvert.SerializeObject(diagEntries, Newtonsoft.Json.Formatting.Indented));
+                            }
+                            catch { }
                         }
                     }
                     catch { }

@@ -202,6 +202,9 @@ namespace DataverseAI.TextToSolution.AppCode.Services
             var scriptsToDelete = new List<Tuple<TablePlan, ClientScriptPlan>>();
             var scriptsToDeploy = new List<Tuple<TablePlan, ClientScriptPlan>>();
 
+            var rulesToDelete = new List<Tuple<TablePlan, BusinessRulePlan>>();
+            var rulesToDeploy = new List<Tuple<TablePlan, BusinessRulePlan>>();
+
             foreach (var table in plan.Tables)
             {
                 if (table.Attributes != null)
@@ -232,6 +235,23 @@ namespace DataverseAI.TextToSolution.AppCode.Services
                     }
                 }
 
+                if (table.BusinessRules != null)
+                {
+                    foreach (var br in table.BusinessRules)
+                    {
+                        if (br == null) continue;
+                        if (br.Action == ComponentAction.Delete)
+                        {
+                            rulesToDelete.Add(Tuple.Create(table, br));
+                        }
+                        else if ((br.Action == ComponentAction.Create || br.Action == ComponentAction.Update) &&
+                                 (br.IsNativeWorkflow || !string.IsNullOrWhiteSpace(br.RawXaml)))
+                        {
+                            rulesToDeploy.Add(Tuple.Create(table, br));
+                        }
+                    }
+                }
+
                 if (table.ScriptPatches != null && table.ScriptPatches.Count > 0)
                 {
                     var targetScript = table.ClientScripts != null ? table.ClientScripts.FirstOrDefault() : null;
@@ -255,10 +275,12 @@ namespace DataverseAI.TextToSolution.AppCode.Services
                 }
             }
 
+            int ruleCreationsCount = rulesToDeploy.Count(x => x.Item2.Action == ComponentAction.Create);
+            int ruleUpdatesCount = rulesToDeploy.Count(x => x.Item2.Action == ComponentAction.Update);
             Log(string.Format("Delta summary: {0} deletions, {1} creations, {2} updates.",
-                (tablesToDelete.Count + attrsToDelete.Count + relsToDelete.Count + scriptsToDelete.Count),
-                (tablesToCreate.Count + attrsToCreate.Count + relsToCreate.Count),
-                (tablesToUpdate.Count + attrsToUpdate.Count + scriptsToDeploy.Count)), LogLevel.Info);
+                (tablesToDelete.Count + attrsToDelete.Count + relsToDelete.Count + scriptsToDelete.Count + rulesToDelete.Count),
+                (tablesToCreate.Count + attrsToCreate.Count + relsToCreate.Count + ruleCreationsCount),
+                (tablesToUpdate.Count + attrsToUpdate.Count + scriptsToDeploy.Count + ruleUpdatesCount)), LogLevel.Info);
 
             // Step 1: Pre-delete Form/View Unwiring
             if (attrsToDelete.Count > 0 || relsToDelete.Count > 0 || scriptsToDelete.Count > 0 || tablesToDelete.Count > 0)
@@ -269,15 +291,15 @@ namespace DataverseAI.TextToSolution.AppCode.Services
 
             // Step 2: Execute Deletions
             Progress(25, "Step 2/5: Executing deletions in Dataverse...");
-            ExecuteDeltaDeletions(attrsToDelete, relsToDelete, scriptsToDelete, tablesToDelete);
+            ExecuteDeltaDeletions(attrsToDelete, relsToDelete, scriptsToDelete, tablesToDelete, rulesToDelete);
 
             // Step 3: Execute Creations
             Progress(45, "Step 3/5: Executing creations (tables, columns, relationships)...");
             ExecuteDeltaCreations(tablesToCreate, attrsToCreate, relsToCreate, plan.Solution.UniqueName);
 
             // Step 4: Execute Updates
-            Progress(65, "Step 4/5: Executing updates (attributes, choice options, scripts, form layouts)...");
-            ExecuteDeltaUpdates(tablesToUpdate, attrsToUpdate, scriptsToDeploy, plan);
+            Progress(65, "Step 4/5: Executing updates (attributes, choice options, scripts, business rules, form layouts)...");
+            ExecuteDeltaUpdates(tablesToUpdate, attrsToUpdate, scriptsToDeploy, rulesToDeploy, plan);
 
             // Step 5: Update SiteMap & Final Publish
             Progress(85, "Step 5/5: Updating navigation & publishing all customizations...");
@@ -297,7 +319,7 @@ namespace DataverseAI.TextToSolution.AppCode.Services
             }
 
             // Step 6: Reset in-memory states to Unchanged and purge Delete items
-            ResetDeltaPlanStates(plan, tablesToDelete, attrsToDelete, relsToDelete, scriptsToDelete);
+            ResetDeltaPlanStates(plan, tablesToDelete, attrsToDelete, relsToDelete, scriptsToDelete, rulesToDelete);
 
             Progress(100, "Delta deployment completed successfully!");
             Log("Delta changes successfully applied and live in Dataverse!", LogLevel.Success);
@@ -556,8 +578,22 @@ namespace DataverseAI.TextToSolution.AppCode.Services
             List<Tuple<TablePlan, AttributePlan>> attrsToDelete,
             List<Tuple<TablePlan, RelationshipPlan>> relsToDelete,
             List<Tuple<TablePlan, ClientScriptPlan>> scriptsToDelete,
-            List<TablePlan> tablesToDelete)
+            List<TablePlan> tablesToDelete,
+            List<Tuple<TablePlan, BusinessRulePlan>> rulesToDelete = null)
         {
+            // 0. Delete Native Business Rules
+            if (rulesToDelete != null)
+            {
+                foreach (var item in rulesToDelete)
+                {
+                    var table = item.Item1;
+                    var rule = item.Item2;
+                    if (table != null && rule != null)
+                    {
+                        DeleteNativeDataverseBusinessRule(table, table.SchemaName.ToLowerInvariant().Trim(), rule.RuleId, rule.Name);
+                    }
+                }
+            }
             // 1. Delete Relationships
             foreach (var item in relsToDelete)
             {
@@ -707,8 +743,25 @@ namespace DataverseAI.TextToSolution.AppCode.Services
             List<TablePlan> tablesToUpdate,
             List<Tuple<TablePlan, AttributePlan>> attrsToUpdate,
             List<Tuple<TablePlan, ClientScriptPlan>> scriptsToDeploy,
+            List<Tuple<TablePlan, BusinessRulePlan>> rulesToDeploy,
             SolutionPlan plan)
         {
+            // 0. Deploy / Update Native Dataverse Business Rules (workflow category = 2 + processtrigger)
+            if (rulesToDeploy != null)
+            {
+                string solUnique = (plan != null && plan.Solution != null && !string.IsNullOrWhiteSpace(plan.Solution.UniqueName))
+                    ? plan.Solution.UniqueName
+                    : "Default";
+                foreach (var item in rulesToDeploy)
+                {
+                    var table = item.Item1;
+                    var rule = item.Item2;
+                    if (table == null || rule == null) continue;
+                    string tableLogical = table.SchemaName.ToLowerInvariant().Trim();
+                    var contract = DataverseAtomicArsenal.BuildContractFromBusinessRulePlan(table, rule);
+                    UpsertNativeDataverseBusinessRule(table, tableLogical, solUnique, rule, contract);
+                }
+            }
             // 1. Update Attributes
             foreach (var item in attrsToUpdate)
             {
@@ -866,7 +919,8 @@ namespace DataverseAI.TextToSolution.AppCode.Services
             List<TablePlan> tablesToDelete,
             List<Tuple<TablePlan, AttributePlan>> attrsToDelete,
             List<Tuple<TablePlan, RelationshipPlan>> relsToDelete,
-            List<Tuple<TablePlan, ClientScriptPlan>> scriptsToDelete)
+            List<Tuple<TablePlan, ClientScriptPlan>> scriptsToDelete,
+            List<Tuple<TablePlan, BusinessRulePlan>> rulesToDelete = null)
         {
             foreach (var t in tablesToDelete)
             {
@@ -888,6 +942,14 @@ namespace DataverseAI.TextToSolution.AppCode.Services
                 if (item.Item1.ClientScripts != null) item.Item1.ClientScripts.Remove(item.Item2);
             }
 
+            if (rulesToDelete != null)
+            {
+                foreach (var item in rulesToDelete)
+                {
+                    if (item.Item1.BusinessRules != null) item.Item1.BusinessRules.Remove(item.Item2);
+                }
+            }
+
             foreach (var t in plan.Tables)
             {
                 t.Action = ComponentAction.Unchanged;
@@ -907,6 +969,13 @@ namespace DataverseAI.TextToSolution.AppCode.Services
                     {
                         s.Action = ComponentAction.Unchanged;
                         if (s.ScriptPatches != null) s.ScriptPatches.Clear();
+                    }
+                }
+                if (t.BusinessRules != null)
+                {
+                    foreach (var b in t.BusinessRules)
+                    {
+                        if (b != null) b.Action = ComponentAction.Unchanged;
                     }
                 }
             }
@@ -2548,36 +2617,95 @@ namespace DataverseAI.TextToSolution.AppCode.Services
                 // 14. BIND / UNBIND FORM EVENT
                 else if (change.Type == ChangeType.BindFormEvent || change.Type == ChangeType.UnbindFormEvent)
                 {
-                    var op = change.Metadata as AtomicOperationContract;
-                    if (op != null)
-                    {
-                        string pfx = (plan != null && plan.Solution != null && !string.IsNullOrWhiteSpace(plan.Solution.PublisherPrefix))
-                            ? plan.Solution.PublisherPrefix.ToLowerInvariant().Trim()
-                            : "dxc";
-                        string tblName = (table != null && !string.IsNullOrWhiteSpace(table.SchemaName)) ? table.SchemaName.ToLowerInvariant().Trim() : "entity";
-                        string libName = tblName.StartsWith(pfx + "_") ? tblName + "_scripts.js" : (pfx + "_" + tblName + "_scripts.js");
+                    var op = change.Metadata as AtomicOperationContract ?? new AtomicOperationContract { FunctionName = change.TargetElement };
+                    string pfx = (plan != null && plan.Solution != null && !string.IsNullOrWhiteSpace(plan.Solution.PublisherPrefix))
+                        ? plan.Solution.PublisherPrefix.ToLowerInvariant().Trim()
+                        : "dxc";
+                    string tblName = (table != null && !string.IsNullOrWhiteSpace(table.SchemaName)) ? table.SchemaName.ToLowerInvariant().Trim() : "entity";
+                    string libName = (table != null && table.ClientScripts != null && table.ClientScripts.Count > 0 && !string.IsNullOrWhiteSpace(table.ClientScripts[0].ScriptName))
+                        ? table.ClientScripts[0].ScriptName
+                        : (tblName.StartsWith(pfx + "_") ? tblName + "_scripts.js" : (pfx + "_" + tblName + "_scripts.js"));
 
-                        if (change.Type == ChangeType.BindFormEvent)
+                    if (change.Type == ChangeType.BindFormEvent)
+                    {
+                        BindSingleEventHandlerInFormXml(doc, libName, op.EventType ?? "onload", op.FunctionName ?? change.TargetElement, op.Target);
+                        modified = true;
+                    }
+                    else
+                    {
+                        string fnFilter = !string.IsNullOrWhiteSpace(op.FunctionName) ? op.FunctionName.Trim() : (change.TargetElement ?? "");
+                        if (RemoveMatchingFormHandlers(doc, table, fnFilter, op.EventType, op.Target))
                         {
-                            BindSingleEventHandlerInFormXml(doc, libName, op.EventType ?? "onload", op.FunctionName ?? change.TargetElement, op.Target);
                             modified = true;
-                        }
-                        else
-                        {
-                            var handlers = doc.Descendants("Handler")
-                                .Where(h => string.Equals((string)h.Attribute("functionName"), op.FunctionName ?? change.TargetElement, StringComparison.OrdinalIgnoreCase))
-                                .ToList();
-                            foreach (var h in handlers)
-                            {
-                                h.Remove();
-                                modified = true;
-                            }
                         }
                     }
                 }
             }
 
             return modified;
+        }
+
+        private bool RemoveMatchingFormHandlers(XDocument doc, TablePlan table, string functionName, string eventType, string fieldLogicalName)
+        {
+            if (doc == null) return false;
+
+            string fn = (functionName ?? "").Trim();
+            bool matchAnyFn = string.IsNullOrWhiteSpace(fn) || fn == "*" || string.Equals(fn, "all", StringComparison.OrdinalIgnoreCase);
+
+            string ev = (eventType ?? "").Trim().ToLowerInvariant();
+            bool matchAnyEv = string.IsNullOrWhiteSpace(ev) || ev == "*" || ev == "all";
+
+            string fld = !string.IsNullOrWhiteSpace(fieldLogicalName)
+                ? DataverseAtomicArsenal.ResolveFieldLogicalName(table, fieldLogicalName)
+                : "";
+            bool matchAnyField = string.IsNullOrWhiteSpace(fld) || fld == "*";
+
+            bool removedAny = false;
+            var handlers = doc.Descendants()
+                .Where(e => e.Name.LocalName.Equals("Handler", StringComparison.OrdinalIgnoreCase))
+                .ToList();
+
+            foreach (var h in handlers)
+            {
+                string hFn = ((string)h.Attribute("functionName") ?? "").Trim();
+                if (!matchAnyFn && !string.Equals(hFn, fn, StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                var evElem = h.Ancestors().FirstOrDefault(a => a.Name.LocalName.Equals("event", StringComparison.OrdinalIgnoreCase));
+                string parentEvName = evElem != null ? (((string)evElem.Attribute("name") ?? "").Trim().ToLowerInvariant()) : "";
+                string parentAttr = evElem != null ? (((string)evElem.Attribute("attribute") ?? "").Trim().ToLowerInvariant()) : "";
+
+                if (!matchAnyEv && !string.Equals(parentEvName, ev, StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                if (!matchAnyField && !string.Equals(parentAttr, fld, StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                var handlersContainer = h.Parent;
+                h.Remove();
+                removedAny = true;
+
+                // Clean up empty <event> container when its last handler is removed
+                if (evElem != null && (handlersContainer == null || !handlersContainer.Elements().Any(x => x.Name.LocalName.Equals("Handler", StringComparison.OrdinalIgnoreCase))))
+                {
+                    evElem.Remove();
+                }
+            }
+
+            if (table != null && table.ClientScripts != null)
+            {
+                foreach (var script in table.ClientScripts)
+                {
+                    if (script == null || script.EventHandlers == null) continue;
+                    script.EventHandlers.RemoveAll(eh =>
+                        eh != null &&
+                        (matchAnyFn || string.Equals((eh.FunctionName ?? "").Trim(), fn, StringComparison.OrdinalIgnoreCase)) &&
+                        (matchAnyEv || string.Equals((eh.EventType ?? "").Trim(), ev, StringComparison.OrdinalIgnoreCase)) &&
+                        (matchAnyField || string.Equals((eh.FieldTarget ?? "").Trim(), fld, StringComparison.OrdinalIgnoreCase)));
+                }
+            }
+
+            return removedAny;
         }
 
         private void BindSingleEventHandlerInFormXml(XDocument doc, string scriptWebResourceName, string eventType, string functionName, string fieldLogicalName)
@@ -3347,6 +3475,7 @@ namespace DataverseAI.TextToSolution.AppCode.Services
                 var op = rc.Metadata as AtomicOperationContract ?? new AtomicOperationContract { Target = rc.TargetElement };
 
                 if (rc.Type == ChangeType.UpsertBusinessRule ||
+                    rc.Type == ChangeType.AddFieldVisibilityRule ||
                     rc.Type == ChangeType.AddFieldLockRule ||
                     rc.Type == ChangeType.AddFieldRequirementRule ||
                     rc.Type == ChangeType.AddSetFieldValueRule ||
@@ -3357,26 +3486,56 @@ namespace DataverseAI.TextToSolution.AppCode.Services
                     List<string> trigFields;
                     BusinessRulePlan brPlan;
                     string jsBody = DataverseAtomicArsenal.SynthesizeBusinessRuleJs(table, op, out fnName, out trigFields, out brPlan);
+                    bool needsJsFallback = DataverseAtomicArsenal.RequiresClientJavaScriptFallback(table, op);
 
-                    // Unbind any previous handlers for this rule function before re-binding updated trigger fields
+                    // Always unbind any previous JS handlers for this rule function
                     functionsToUnbind.Add(fnName);
 
-                    patches.Add(new ScriptPatch { Action = "update_function", FunctionName = fnName, NewCode = jsBody });
-                    eventsToBind.Add(Tuple.Create("onload", fnName, ""));
-                    if (trigFields != null)
+                    bool nativeActive = false;
+                    if (brPlan != null)
                     {
-                        foreach (var tf in trigFields)
+                        // Create or update + wire ProcessTriggers + activate native Dataverse Business Rule (workflow category = 2) BEFORE deciding JS cleanup
+                        if (statusCallback != null) statusCallback(string.Format("Deploying native Dataverse Business Rule '{0}'...", brPlan.Name));
+                        nativeActive = UpsertNativeDataverseBusinessRule(table, tableLogical, solUnique, brPlan, op);
+                    }
+
+                    bool useJsFallback = needsJsFallback || (brPlan != null && !nativeActive);
+                    if (useJsFallback)
+                    {
+                        if (!needsJsFallback && brPlan != null && !nativeActive)
                         {
-                            if (!string.IsNullOrWhiteSpace(tf))
+                            Log(string.Format("Native Business Rule '{0}' could not be fully activated with ProcessTriggers; keeping client JS fallback '{1}' active so rule executes at runtime.", brPlan.Name, fnName), LogLevel.Warning);
+                        }
+
+                        patches.Add(new ScriptPatch { Action = "update_function", FunctionName = fnName, NewCode = jsBody });
+                        eventsToBind.Add(Tuple.Create("onload", fnName, ""));
+                        if (trigFields != null)
+                        {
+                            foreach (var tf in trigFields)
                             {
-                                eventsToBind.Add(Tuple.Create("onchange", fnName, tf));
+                                if (!string.IsNullOrWhiteSpace(tf))
+                                {
+                                    eventsToBind.Add(Tuple.Create("onchange", fnName, tf));
+                                }
                             }
                         }
+                    }
+                    else
+                    {
+                        // Pure Native Business Rule (workflow category = 2) is Activated with ProcessTriggers:
+                        // Remove any legacy generated br_* JS function of the same name so no duplicate JS is used
+                        patches.Add(new ScriptPatch { Action = "delete_function", FunctionName = fnName });
                     }
 
                     if (brPlan != null)
                     {
-                        table.BusinessRules.RemoveAll(r => string.Equals(r.RuleId, fnName, StringComparison.OrdinalIgnoreCase));
+                        brPlan.IsNativeWorkflow = nativeActive || !needsJsFallback;
+                        if (table.BusinessRules == null) table.BusinessRules = new List<BusinessRulePlan>();
+                        table.BusinessRules.RemoveAll(r =>
+                            (brPlan.WorkflowId.HasValue && r.WorkflowId.HasValue && r.WorkflowId.Value == brPlan.WorkflowId.Value) ||
+                            string.Equals(r.RuleId, fnName, StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(r.Name, brPlan.Name, StringComparison.OrdinalIgnoreCase) ||
+                            (!string.IsNullOrWhiteSpace(fnName) && !string.IsNullOrWhiteSpace(r.Description) && r.Description.IndexOf("[" + fnName + "]", StringComparison.OrdinalIgnoreCase) >= 0));
                         table.BusinessRules.Add(brPlan);
                     }
                 }
@@ -3385,23 +3544,21 @@ namespace DataverseAI.TextToSolution.AppCode.Services
                     string fnName = !string.IsNullOrWhiteSpace(op.RuleId)
                         ? op.RuleId.Trim()
                         : (!string.IsNullOrWhiteSpace(op.FunctionName) ? op.FunctionName.Trim() : rc.TargetElement);
-                    if (!string.IsNullOrWhiteSpace(fnName))
+                    string ruleName = !string.IsNullOrWhiteSpace(op.RuleName)
+                        ? op.RuleName.Trim()
+                        : (!string.IsNullOrWhiteSpace(op.DisplayName) ? op.DisplayName.Trim() : fnName);
+
+                    if (!string.IsNullOrWhiteSpace(fnName) || !string.IsNullOrWhiteSpace(ruleName))
                     {
-                        functionsToUnbind.Add(fnName);
-                        patches.Add(new ScriptPatch { Action = "delete_function", FunctionName = fnName });
-                        table.BusinessRules.RemoveAll(r => string.Equals(r.RuleId, fnName, StringComparison.OrdinalIgnoreCase));
-                    }
-                }
-                else if (rc.Type == ChangeType.AddFieldVisibilityRule)
-                {
-                    string fnName, trigField;
-                    string jsBody = DataverseAtomicArsenal.SynthesizeFieldVisibilityRuleJs(table, op, out fnName, out trigField);
-                    functionsToUnbind.Add(fnName);
-                    patches.Add(new ScriptPatch { Action = "update_function", FunctionName = fnName, NewCode = jsBody });
-                    eventsToBind.Add(Tuple.Create("onload", fnName, ""));
-                    if (!string.IsNullOrWhiteSpace(trigField))
-                    {
-                        eventsToBind.Add(Tuple.Create("onchange", fnName, trigField));
+                        if (!string.IsNullOrWhiteSpace(fnName))
+                        {
+                            functionsToUnbind.Add(fnName);
+                            patches.Add(new ScriptPatch { Action = "delete_function", FunctionName = fnName });
+                        }
+                        DeleteNativeDataverseBusinessRule(table, tableLogical, fnName, ruleName);
+                        table.BusinessRules.RemoveAll(r =>
+                            string.Equals(r.RuleId, fnName, StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(r.Name, ruleName, StringComparison.OrdinalIgnoreCase));
                     }
                 }
                 else if (rc.Type == ChangeType.AddSectionVisibilityRule)
@@ -3445,7 +3602,14 @@ namespace DataverseAI.TextToSolution.AppCode.Services
                     if (!string.IsNullOrWhiteSpace(fnName) && !string.IsNullOrWhiteSpace(op.JsCode))
                     {
                         patches.Add(new ScriptPatch { Action = "update_function", FunctionName = fnName, NewCode = op.JsCode });
-                        eventsToBind.Add(Tuple.Create(op.EventType ?? "onload", fnName, op.Target ?? ""));
+                        // Only bind a handler if EventType was explicitly requested OR no handler exists for this function yet
+                        bool alreadyBound = doc != null && doc.Descendants()
+                            .Any(e => e.Name.LocalName.Equals("Handler", StringComparison.OrdinalIgnoreCase) &&
+                                      string.Equals(((string)e.Attribute("functionName") ?? "").Trim(), fnName, StringComparison.OrdinalIgnoreCase));
+                        if (!string.IsNullOrWhiteSpace(op.EventType) || !alreadyBound)
+                        {
+                            eventsToBind.Add(Tuple.Create(op.EventType ?? "onload", fnName, op.Target ?? ""));
+                        }
                     }
                 }
                 else if (rc.Type == ChangeType.RemoveScriptFunction)
@@ -3455,54 +3619,81 @@ namespace DataverseAI.TextToSolution.AppCode.Services
                     {
                         functionsToUnbind.Add(fnName);
                         patches.Add(new ScriptPatch { Action = "delete_function", FunctionName = fnName });
-                        table.BusinessRules.RemoveAll(r => string.Equals(r.RuleId, fnName, StringComparison.OrdinalIgnoreCase));
+                        if (table.BusinessRules != null)
+                        {
+                            table.BusinessRules.RemoveAll(r => !r.IsNativeWorkflow && string.Equals(r.RuleId, fnName, StringComparison.OrdinalIgnoreCase));
+                        }
                     }
                 }
             }
 
             if (patches.Count > 0)
             {
-                if (table.ScriptPatches == null) table.ScriptPatches = new List<ScriptPatch>();
-                table.ScriptPatches.AddRange(patches);
+                bool hasUpdates = patches.Any(p => !string.Equals(p.Action, "delete_function", StringComparison.OrdinalIgnoreCase) &&
+                                                   !string.Equals(p.Action, "remove_function", StringComparison.OrdinalIgnoreCase) &&
+                                                   !string.IsNullOrEmpty(p.NewCode));
+                bool hasDeletes = patches.Any(p => string.Equals(p.Action, "delete_function", StringComparison.OrdinalIgnoreCase) ||
+                                                   string.Equals(p.Action, "remove_function", StringComparison.OrdinalIgnoreCase));
+                bool hadExistingScript = table.ClientScripts != null && table.ClientScripts.Count > 0 && !string.IsNullOrWhiteSpace(table.ClientScripts[0].JavaScriptCode);
 
-                if (table.ClientScripts == null || table.ClientScripts.Count == 0)
+                if (hasUpdates || hadExistingScript || hasDeletes)
                 {
-                    string baseJs = string.Join("\n\n", patches.Where(p => !string.IsNullOrEmpty(p.NewCode)).Select(p => p.NewCode));
-                    table.ClientScripts = new List<ClientScriptPlan>
+                    if (table.ScriptPatches == null) table.ScriptPatches = new List<ScriptPatch>();
+                    table.ScriptPatches.AddRange(patches);
+
+                    if (table.ClientScripts == null || table.ClientScripts.Count == 0)
                     {
-                        new ClientScriptPlan
+                        string baseJs = string.Join("\n\n", patches.Where(p => !string.IsNullOrEmpty(p.NewCode)).Select(p => p.NewCode));
+                        if (hasUpdates)
                         {
-                            ScriptName = scriptName,
-                            JavaScriptCode = baseJs,
-                            ScriptPatches = patches
+                            table.ClientScripts = new List<ClientScriptPlan>
+                            {
+                                new ClientScriptPlan
+                                {
+                                    ScriptName = scriptName,
+                                    JavaScriptCode = baseJs,
+                                    ScriptPatches = patches
+                                }
+                            };
                         }
-                    };
-                }
-                else
-                {
-                    table.ClientScripts[0].ScriptPatches = patches;
-                    table.ClientScripts[0].JavaScriptCode = SchemaJsonParser.ApplyScriptPatches(
-                        table.ClientScripts[0].JavaScriptCode ?? "", patches);
-                }
+                    }
+                    else
+                    {
+                        foreach (var cs in table.ClientScripts)
+                        {
+                            if (cs == null) continue;
+                            cs.ScriptPatches = patches;
+                            cs.JavaScriptCode = SchemaJsonParser.ApplyScriptPatches(cs.JavaScriptCode ?? "", patches);
+                            if (string.IsNullOrWhiteSpace(cs.JavaScriptCode) && hasDeletes)
+                            {
+                                cs.JavaScriptCode = "// No active custom JavaScript functions.\r\n";
+                            }
+                        }
+                    }
 
-                string deployedScriptName = CreateFormScriptWebResource(table, solUnique, pfx);
-                if (!string.IsNullOrEmpty(deployedScriptName))
-                {
-                    scriptName = deployedScriptName;
+                    if (table.ClientScripts != null && table.ClientScripts.Count > 0 &&
+                        (!string.IsNullOrWhiteSpace(table.ClientScripts[0].JavaScriptCode) || hasDeletes))
+                    {
+                        string deployedScriptName = CreateFormScriptWebResource(table, solUnique, pfx);
+                        if (!string.IsNullOrEmpty(deployedScriptName))
+                        {
+                            scriptName = deployedScriptName;
+                        }
+                    }
+
+                    table.ScriptPatches.Clear();
                 }
             }
 
             bool boundAny = false;
             if (doc != null && functionsToUnbind.Count > 0)
             {
-                var oldHandlers = doc.Descendants()
-                    .Where(e => e.Name.LocalName.Equals("Handler", StringComparison.OrdinalIgnoreCase) &&
-                                functionsToUnbind.Contains(((string)e.Attribute("functionName") ?? "").Trim()))
-                    .ToList();
-                foreach (var h in oldHandlers)
+                foreach (var unbindFn in functionsToUnbind)
                 {
-                    h.Remove();
-                    boundAny = true;
+                    if (RemoveMatchingFormHandlers(doc, table, unbindFn, null, null))
+                    {
+                        boundAny = true;
+                    }
                 }
             }
 
@@ -3513,6 +3704,676 @@ namespace DataverseAI.TextToSolution.AppCode.Services
             }
 
             return boundAny;
+        }
+
+        private string _cachedWorkflowSdkVersion = null;
+
+        private string DetectServerWorkflowAssemblyVersion()
+        {
+            if (!string.IsNullOrWhiteSpace(_cachedWorkflowSdkVersion))
+                return _cachedWorkflowSdkVersion;
+
+            if (_service != null)
+            {
+                // 1. Inspect existing workflow XAML in CRM (avoid ConditionOperator.NotNull on ntext column)
+                try
+                {
+                    var q = new QueryExpression("workflow")
+                    {
+                        ColumnSet = new ColumnSet("xaml"),
+                        TopCount = 10
+                    };
+                    q.Criteria.AddCondition("type", ConditionOperator.Equal, 1); // 1 = Definition
+                    var res = _service.RetrieveMultiple(q);
+                    foreach (var wf in res.Entities)
+                    {
+                        string xaml = wf.GetAttributeValue<string>("xaml");
+                        if (string.IsNullOrWhiteSpace(xaml)) continue;
+                        var m = System.Text.RegularExpressions.Regex.Match(xaml, @"Microsoft\.Crm\.Workflow,\s*Version=(\d+\.\d+\.\d+\.\d+)");
+                        if (m.Success)
+                        {
+                            _cachedWorkflowSdkVersion = m.Groups[1].Value;
+                            return _cachedWorkflowSdkVersion;
+                        }
+                    }
+                }
+                catch { }
+
+                // 2. Fallback to RetrieveVersion request to match server major version (e.g. 8.0.0.0 vs 9.0.0.0)
+                try
+                {
+                    var verResp = _service.Execute(new OrganizationRequest("RetrieveVersion"));
+                    if (verResp != null && verResp.Results != null && verResp.Results.Contains("Version"))
+                    {
+                        string serverVer = Convert.ToString(verResp.Results["Version"]) ?? "";
+                        string[] parts = serverVer.Split('.');
+                        int major;
+                        if (parts.Length > 0 && int.TryParse(parts[0], out major) && major >= 5 && major <= 9)
+                        {
+                            _cachedWorkflowSdkVersion = string.Format("{0}.0.0.0", major);
+                            return _cachedWorkflowSdkVersion;
+                        }
+                    }
+                }
+                catch { }
+            }
+
+            _cachedWorkflowSdkVersion = "9.0.0.0";
+            return _cachedWorkflowSdkVersion;
+        }
+
+        private string ResolveLivePicklistOptionValue(string tableLogical, string fieldLogical, string rawLabelOrVal)
+        {
+            if (_service == null || string.IsNullOrWhiteSpace(tableLogical) || string.IsNullOrWhiteSpace(fieldLogical) || string.IsNullOrWhiteSpace(rawLabelOrVal))
+                return rawLabelOrVal;
+
+            int parsedInt;
+            if (int.TryParse(rawLabelOrVal.Trim(), out parsedInt))
+                return parsedInt.ToString();
+
+            try
+            {
+                var attrResp = (RetrieveAttributeResponse)_service.Execute(new RetrieveAttributeRequest
+                {
+                    EntityLogicalName = tableLogical.ToLowerInvariant().Trim(),
+                    LogicalName = fieldLogical.ToLowerInvariant().Trim(),
+                    RetrieveAsIfPublished = true
+                });
+                var enumMeta = attrResp.AttributeMetadata as EnumAttributeMetadata;
+                if (enumMeta != null && enumMeta.OptionSet != null && enumMeta.OptionSet.Options != null)
+                {
+                    string target = rawLabelOrVal.Trim();
+                    foreach (var opt in enumMeta.OptionSet.Options)
+                    {
+                        if (!opt.Value.HasValue) continue;
+                        if (opt.Label != null && opt.Label.UserLocalizedLabel != null &&
+                            string.Equals(opt.Label.UserLocalizedLabel.Label, target, StringComparison.OrdinalIgnoreCase))
+                        {
+                            return opt.Value.Value.ToString();
+                        }
+                        if (opt.Label != null && opt.Label.LocalizedLabels != null)
+                        {
+                            foreach (var ll in opt.Label.LocalizedLabels)
+                            {
+                                if (ll != null && string.Equals(ll.Label, target, StringComparison.OrdinalIgnoreCase))
+                                    return opt.Value.Value.ToString();
+                            }
+                        }
+                    }
+                }
+            }
+            catch { }
+
+            return rawLabelOrVal;
+        }
+
+        internal static string GetFullExceptionMessage(Exception ex)
+        {
+            if (ex == null) return "";
+            var sb = new System.Text.StringBuilder();
+            var cur = ex;
+            int depth = 0;
+            while (cur != null && depth < 6)
+            {
+                if (sb.Length > 0) sb.Append(" -> ");
+                sb.Append(cur.Message);
+                var fault = cur as FaultException<OrganizationServiceFault>;
+                if (fault != null && fault.Detail != null)
+                {
+                    if (!string.IsNullOrWhiteSpace(fault.Detail.Message) &&
+                        !string.Equals(fault.Detail.Message, cur.Message, StringComparison.OrdinalIgnoreCase))
+                    {
+                        sb.Append(" [Fault: ").Append(fault.Detail.Message).Append("]");
+                    }
+                    if (fault.Detail.InnerFault != null && !string.IsNullOrWhiteSpace(fault.Detail.InnerFault.Message))
+                    {
+                        sb.Append(" [InnerFault: ").Append(fault.Detail.InnerFault.Message).Append("]");
+                    }
+                }
+                cur = cur.InnerException;
+                depth++;
+            }
+            return sb.ToString();
+        }
+
+        internal static Guid FindMainFormId(IOrganizationService service, string entityLogical)
+        {
+            if (service == null || string.IsNullOrWhiteSpace(entityLogical))
+                return Guid.Empty;
+
+            try
+            {
+                var q = new QueryExpression("systemform")
+                {
+                    ColumnSet = new ColumnSet("formid", "name", "type", "isdefault")
+                };
+                q.Criteria.AddCondition("objecttypecode", ConditionOperator.Equal, entityLogical.ToLowerInvariant().Trim());
+                var forms = service.RetrieveMultiple(q);
+                if (forms == null || forms.Entities.Count == 0) return Guid.Empty;
+
+                var mainForms = forms.Entities
+                    .Where(f => { var t = f.GetAttributeValue<OptionSetValue>("type"); return t != null && t.Value == 2; })
+                    .ToList();
+
+                if (mainForms.Count > 0)
+                {
+                    var defMain = mainForms.FirstOrDefault(f => f.GetAttributeValue<bool>("isdefault"));
+                    return (defMain ?? mainForms[0]).Id;
+                }
+                return forms.Entities[0].Id;
+            }
+            catch
+            {
+                return Guid.Empty;
+            }
+        }
+
+        internal static void DeleteProcessTriggersForWorkflow(IOrganizationService service, Guid workflowId)
+        {
+            if (service == null || workflowId == Guid.Empty) return;
+            try
+            {
+                var ptQ = new QueryExpression("processtrigger")
+                {
+                    ColumnSet = new ColumnSet("processtriggerid")
+                };
+                ptQ.Criteria.AddCondition("processid", ConditionOperator.Equal, workflowId);
+                var existing = service.RetrieveMultiple(ptQ);
+                foreach (var pt in existing.Entities)
+                {
+                    try { service.Delete("processtrigger", pt.Id); }
+                    catch { }
+                }
+            }
+            catch { }
+        }
+
+        private static bool TryCreateSingleProcessTrigger(
+            IOrganizationService service,
+            Guid workflowId,
+            string entityLogical,
+            Guid mainFormId,
+            string eventName,
+            string controlName,
+            Action<string, LogLevel> log)
+        {
+            if (service == null || workflowId == Guid.Empty || string.IsNullOrWhiteSpace(eventName) || string.IsNullOrWhiteSpace(entityLogical))
+                return false;
+
+            string normEntity = entityLogical.ToLowerInvariant().Trim();
+
+            // Attempt sequence matching live Dynamics 365 native Business Rules:
+            // 1. All-Forms trigger (scope=1, formid=null) — matches Workflow.Scope=4 ("Tous les formulaires")
+            // 2. Specific Main Form trigger (formid + scope=1)
+            // 3. Entity-scoped fallback (scope=2, no formid)
+            var attempts = new List<Action<Entity>>();
+
+            attempts.Add(e =>
+            {
+                e["scope"] = new OptionSetValue(1); // 1 = Form / All Forms (matches native CRM rules)
+            });
+
+            if (mainFormId != Guid.Empty)
+            {
+                attempts.Add(e =>
+                {
+                    e["formid"] = new EntityReference("systemform", mainFormId);
+                    e["scope"] = new OptionSetValue(1); // 1 = Specific Main Form
+                });
+                attempts.Add(e =>
+                {
+                    e["formid"] = new EntityReference("systemform", mainFormId);
+                });
+            }
+
+            attempts.Add(e =>
+            {
+                e["scope"] = new OptionSetValue(2); // 2 = Entity
+            });
+
+            Exception lastEx = null;
+            foreach (var configureScope in attempts)
+            {
+                try
+                {
+                    var pt = new Entity("processtrigger");
+                    pt["processid"] = new EntityReference("workflow", workflowId);
+                    pt["primaryentitytypecode"] = normEntity;
+                    pt["event"] = eventName;
+                    if (!string.IsNullOrWhiteSpace(controlName))
+                    {
+                        pt["controltype"] = new OptionSetValue(1); // 1 = Attribute
+                        pt["controlname"] = controlName.ToLowerInvariant().Trim();
+                    }
+                    configureScope(pt);
+                    service.Create(pt);
+                    return true;
+                }
+                catch (Exception ex)
+                {
+                    lastEx = ex;
+                }
+            }
+
+            if (log != null && lastEx != null)
+            {
+                log(string.Format("Notice creating ProcessTrigger ({0}{1}) for workflow {2}: {3}",
+                    eventName,
+                    string.IsNullOrWhiteSpace(controlName) ? "" : ":" + controlName,
+                    workflowId,
+                    GetFullExceptionMessage(lastEx)), LogLevel.Warning);
+            }
+            return false;
+        }
+
+        internal static int CreateProcessTriggersForBusinessRule(
+            IOrganizationService service,
+            Guid workflowId,
+            string entityLogical,
+            Guid mainFormId,
+            IEnumerable<string> triggerFields,
+            Action<string, LogLevel> log)
+        {
+            if (service == null || workflowId == Guid.Empty || string.IsNullOrWhiteSpace(entityLogical)) return 0;
+
+            int created = 0;
+            if (TryCreateSingleProcessTrigger(service, workflowId, entityLogical, mainFormId, "load", null, log))
+            {
+                created++;
+            }
+
+            if (triggerFields != null)
+            {
+                var distinctFields = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var f in triggerFields)
+                {
+                    if (string.IsNullOrWhiteSpace(f)) continue;
+                    string norm = f.ToLowerInvariant().Trim();
+                    if (distinctFields.Add(norm))
+                    {
+                        if (TryCreateSingleProcessTrigger(service, workflowId, entityLogical, mainFormId, "change", norm, log))
+                        {
+                            created++;
+                        }
+                    }
+                }
+            }
+            return created;
+        }
+
+        private bool UpsertNativeDataverseBusinessRule(
+            TablePlan table,
+            string tableLogical,
+            string solUnique,
+            BusinessRulePlan brPlan,
+            AtomicOperationContract op)
+        {
+            if (_service == null || brPlan == null || string.IsNullOrWhiteSpace(tableLogical))
+                return false;
+
+            try
+            {
+                string detectedVer = DetectServerWorkflowAssemblyVersion();
+                var candidateVersions = new List<string>();
+                if (!string.IsNullOrWhiteSpace(detectedVer)) candidateVersions.Add(detectedVer);
+                if (!candidateVersions.Contains("8.0.0.0", StringComparer.OrdinalIgnoreCase)) candidateVersions.Add("8.0.0.0");
+                if (!candidateVersions.Contains("9.0.0.0", StringComparer.OrdinalIgnoreCase)) candidateVersions.Add("9.0.0.0");
+
+                if (_baseLanguageCode <= 0) DetectOrganizationLanguages();
+                int langLcid = _baseLanguageCode > 0 ? _baseLanguageCode : 1033;
+
+                Func<string, string, string> optResolver = (col, lbl) => ResolveLivePicklistOptionValue(tableLogical, col, lbl);
+
+                // Check if this Business Rule already exists on the entity BEFORE synthesizing XAML
+                // so x:Class="XrmWorkflow<guid>" matches the exact workflow record ID (matching native CRM format).
+                Guid existingWfId = brPlan.WorkflowId ?? Guid.Empty;
+                int existingStateCode = 0;
+
+                try
+                {
+                    var wq = new QueryExpression("workflow")
+                    {
+                        ColumnSet = new ColumnSet("workflowid", "name", "description", "statecode")
+                    };
+                    wq.Criteria.AddCondition("primaryentity", ConditionOperator.Equal, tableLogical);
+                    wq.Criteria.AddCondition("category", ConditionOperator.Equal, 2); // 2 = Business Rule
+                    wq.Criteria.AddCondition("type", ConditionOperator.Equal, 1);     // 1 = Definition
+
+                    var wfRes = _service.RetrieveMultiple(wq);
+                    foreach (var w in wfRes.Entities)
+                    {
+                        string wName = w.GetAttributeValue<string>("name") ?? "";
+                        string wDesc = w.GetAttributeValue<string>("description") ?? "";
+                        if ((existingWfId != Guid.Empty && w.Id == existingWfId) ||
+                            string.Equals(wName.Trim(), (brPlan.Name ?? "").Trim(), StringComparison.OrdinalIgnoreCase) ||
+                            (!string.IsNullOrWhiteSpace(brPlan.RuleId) && wDesc.IndexOf("[" + brPlan.RuleId + "]", StringComparison.OrdinalIgnoreCase) >= 0) ||
+                            (!string.IsNullOrWhiteSpace(brPlan.RuleId) && wDesc.IndexOf(brPlan.RuleId, StringComparison.OrdinalIgnoreCase) >= 0))
+                        {
+                            existingWfId = w.Id;
+                            var sc = w.GetAttributeValue<OptionSetValue>("statecode");
+                            existingStateCode = sc != null ? sc.Value : 0;
+                            break;
+                        }
+                    }
+                }
+                catch { }
+
+                Guid plannedWfId = existingWfId != Guid.Empty ? existingWfId : Guid.NewGuid();
+
+                var candidateXamls = new List<string>();
+                if (op != null)
+                {
+                    foreach (var cv in candidateVersions)
+                    {
+                        candidateXamls.Add(DataverseAtomicArsenal.SynthesizeNativeBusinessRuleXaml(table, op, cv, true, optResolver, false, langLcid, plannedWfId));
+                    }
+                }
+                else if (!string.IsNullOrWhiteSpace(brPlan.RawXaml))
+                {
+                    candidateXamls.Add(brPlan.RawXaml);
+                }
+
+                if (candidateXamls.Count == 0)
+                {
+                    Log(string.Format("Skipped native Business Rule '{0}': no valid workflow XAML could be generated.", brPlan.Name), LogLevel.Warning);
+                    return false;
+                }
+
+                brPlan.RawXaml = candidateXamls[0];
+                brPlan.IsNativeWorkflow = true;
+
+                // Collect trigger fields (condition fields) for ProcessTrigger event="change" bindings
+                var triggerFields = new List<string>();
+                if (brPlan.TriggerFields != null) triggerFields.AddRange(brPlan.TriggerFields);
+                if (op != null && op.RuleConditions != null)
+                {
+                    foreach (var c in op.RuleConditions)
+                    {
+                        if (c == null || string.IsNullOrWhiteSpace(c.Field)) continue;
+                        string resolved = DataverseAtomicArsenal.ResolveFieldLogicalName(table, c.Field);
+                        if (!string.IsNullOrWhiteSpace(resolved) &&
+                            !triggerFields.Contains(resolved, StringComparer.OrdinalIgnoreCase))
+                        {
+                            triggerFields.Add(resolved);
+                        }
+                    }
+                }
+                brPlan.TriggerFields = triggerFields;
+
+                Guid mainFormId = FindMainFormId(_service, tableLogical);
+                if (mainFormId == Guid.Empty)
+                {
+                    Log(string.Format("Notice: No Main SystemForm found for '{0}'; ProcessTriggers will bind with All-Forms scope.", tableLogical), LogLevel.Warning);
+                }
+
+                string wfDesc = string.Format("{0} [{1}]",
+                    brPlan.Description ?? brPlan.Name,
+                    brPlan.RuleId ?? "");
+                if (wfDesc.Length > 240) wfDesc = wfDesc.Substring(0, 240);
+
+                Guid targetWfId = existingWfId;
+                Exception lastXamlEx = null;
+
+                if (targetWfId != Guid.Empty)
+                {
+                    // Deactivate first if active (statecode != 0) so Dataverse permits ProcessTrigger & XAML updates
+                    if (existingStateCode != 0)
+                    {
+                        try
+                        {
+                            var deactReq = new OrganizationRequest("SetState");
+                            deactReq["EntityMoniker"] = new EntityReference("workflow", targetWfId);
+                            deactReq["State"] = new OptionSetValue(0);  // Draft
+                            deactReq["Status"] = new OptionSetValue(1); // Draft
+                            _service.Execute(deactReq);
+                        }
+                        catch (Exception deactEx)
+                        {
+                            Log(string.Format("Notice deactivating Business Rule '{0}' ({1}) before update: {2}",
+                                brPlan.Name, targetWfId, GetFullExceptionMessage(deactEx)), LogLevel.Warning);
+                        }
+                    }
+
+                    bool updated = false;
+                    foreach (var xamlAttempt in candidateXamls)
+                    {
+                        try
+                        {
+                            var upd = new Entity("workflow") { Id = targetWfId };
+                            upd["name"] = brPlan.Name;
+                            upd["description"] = wfDesc;
+                            upd["scope"] = new OptionSetValue(4); // 4 = Entity / All Forms
+                            upd["xaml"] = xamlAttempt;
+                            _service.Update(upd);
+                            brPlan.RawXaml = xamlAttempt;
+                            updated = true;
+                            break;
+                        }
+                        catch (Exception exUpd)
+                        {
+                            lastXamlEx = exUpd;
+                        }
+                    }
+
+                    if (!updated && lastXamlEx != null)
+                        throw lastXamlEx;
+                }
+                else
+                {
+                    foreach (var xamlAttempt in candidateXamls)
+                    {
+                        bool createdOk = false;
+                        // Try full PBL attributes first, then fallback to minimal attribute set
+                        for (int pass = 0; pass < 2 && !createdOk; pass++)
+                        {
+                            try
+                            {
+                                var wf = (pass == 0) ? new Entity("workflow") { Id = plannedWfId } : new Entity("workflow");
+                                wf["name"] = brPlan.Name;
+                                wf["category"] = new OptionSetValue(2); // 2 = Business Rule (PBL)
+                                wf["type"] = new OptionSetValue(1);     // 1 = Definition
+                                wf["primaryentity"] = tableLogical;
+                                wf["scope"] = new OptionSetValue(4);    // 4 = Entity / All Forms
+                                wf["description"] = wfDesc;
+                                wf["xaml"] = xamlAttempt;
+                                if (pass == 0)
+                                {
+                                    wf["mode"] = new OptionSetValue(0); // 0 = Background (PBL)
+                                    wf["ondemand"] = false;
+                                    wf["subprocess"] = false;
+                                    wf["syncworkflowlogonfailure"] = false;
+                                    wf["triggeroncreate"] = false;
+                                    wf["triggerondelete"] = false;
+                                }
+
+                                targetWfId = _service.Create(wf);
+                                brPlan.RawXaml = xamlAttempt;
+                                createdOk = targetWfId != Guid.Empty;
+                            }
+                            catch (Exception exCreate)
+                            {
+                                lastXamlEx = exCreate;
+                            }
+                        }
+                        if (createdOk) break;
+                    }
+
+                    if (targetWfId == Guid.Empty && lastXamlEx != null)
+                        throw lastXamlEx;
+                }
+
+                if (targetWfId != Guid.Empty)
+                {
+                    brPlan.WorkflowId = targetWfId;
+                    brPlan.IsNativeWorkflow = true;
+
+                    // Add Business Rule process to the unmanaged solution (ComponentType = 29 = Workflow/Process)
+                    if (!string.IsNullOrWhiteSpace(solUnique) &&
+                        !string.Equals(solUnique, "Default", StringComparison.OrdinalIgnoreCase) &&
+                        !string.Equals(solUnique, "Active", StringComparison.OrdinalIgnoreCase))
+                    {
+                        try
+                        {
+                            _service.Execute(new AddSolutionComponentRequest
+                            {
+                                ComponentType = 29,
+                                ComponentId = targetWfId,
+                                SolutionUniqueName = solUnique,
+                                AddRequiredComponents = false
+                            });
+                        }
+                        catch (Exception solEx)
+                        {
+                            Log(string.Format("Notice adding Business Rule '{0}' ({1}) to solution '{2}': {3}",
+                                brPlan.Name, targetWfId, solUnique, GetFullExceptionMessage(solEx)), LogLevel.Warning);
+                        }
+                    }
+
+                    // While workflow is still in Draft state, wire ProcessTrigger records so Dynamics Form Editor & runtime show/fire this rule
+                    DeleteProcessTriggersForWorkflow(_service, targetWfId);
+                    int createdTriggers = CreateProcessTriggersForBusinessRule(_service, targetWfId, tableLogical, mainFormId, triggerFields, Log);
+                    if (createdTriggers == 0)
+                    {
+                        Log(string.Format("Warning: Created 0 ProcessTrigger records for Business Rule '{0}' ({1}); Classic Form Editor may not display it.", brPlan.Name, targetWfId), LogLevel.Warning);
+                    }
+
+                    // Activate the Business Rule (State = 1 Activated, Status = 2 Activated)
+                    bool activated = false;
+                    Exception lastActEx = null;
+
+                    try
+                    {
+                        var actReq = new OrganizationRequest("SetState");
+                        actReq["EntityMoniker"] = new EntityReference("workflow", targetWfId);
+                        actReq["State"] = new OptionSetValue(1);
+                        actReq["Status"] = new OptionSetValue(2);
+                        _service.Execute(actReq);
+                        activated = true;
+                    }
+                    catch (Exception actEx)
+                    {
+                        lastActEx = actEx;
+                        foreach (var xamlAttempt in candidateXamls)
+                        {
+                            if (string.Equals(xamlAttempt, brPlan.RawXaml, StringComparison.Ordinal)) continue;
+                            try
+                            {
+                                var updFallback = new Entity("workflow") { Id = targetWfId };
+                                updFallback["xaml"] = xamlAttempt;
+                                _service.Update(updFallback);
+                                brPlan.RawXaml = xamlAttempt;
+
+                                var actReq2 = new OrganizationRequest("SetState");
+                                actReq2["EntityMoniker"] = new EntityReference("workflow", targetWfId);
+                                actReq2["State"] = new OptionSetValue(1);
+                                actReq2["Status"] = new OptionSetValue(2);
+                                _service.Execute(actReq2);
+                                activated = true;
+                                break;
+                            }
+                            catch (Exception exAct2)
+                            {
+                                lastActEx = exAct2;
+                            }
+                        }
+                    }
+
+                    // Post-activation readback verification
+                    bool liveStateActive = false;
+                    bool hasClientData = false;
+                    try
+                    {
+                        var verifyWf = _service.Retrieve("workflow", targetWfId, new ColumnSet("statecode", "statuscode", "clientdata"));
+                        var vsc = verifyWf != null ? verifyWf.GetAttributeValue<OptionSetValue>("statecode") : null;
+                        liveStateActive = vsc != null && vsc.Value == 1;
+                        string cdata = verifyWf != null ? verifyWf.GetAttributeValue<string>("clientdata") : null;
+                        hasClientData = !string.IsNullOrWhiteSpace(cdata);
+                    }
+                    catch { }
+
+                    if (activated && liveStateActive)
+                    {
+                        Log(string.Format("Created & Activated native Dataverse Business Rule (workflow category=2) '{0}' ({1}) on '{2}' with {3} ProcessTrigger(s){4}.",
+                            brPlan.Name, targetWfId, tableLogical, createdTriggers, hasClientData ? " [clientdata compiled]" : ""), LogLevel.Success);
+                        return createdTriggers > 0;
+                    }
+                    else if (activated)
+                    {
+                        Log(string.Format("Business Rule '{0}' ({1}) SetState executed, but live statecode was not Active (triggers={2}).",
+                            brPlan.Name, targetWfId, createdTriggers), LogLevel.Warning);
+                        return false;
+                    }
+                    else
+                    {
+                        Log(string.Format("Created native Business Rule '{0}' ({1}) in Draft state (activation failed: {2}).",
+                            brPlan.Name, targetWfId, GetFullExceptionMessage(lastActEx)), LogLevel.Warning);
+                        return false;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Log(string.Format("Notice deploying native Business Rule '{0}': {1}", brPlan.Name, GetFullExceptionMessage(ex)), LogLevel.Warning);
+            }
+
+            return false;
+        }
+
+        private void DeleteNativeDataverseBusinessRule(
+            TablePlan table,
+            string tableLogical,
+            string ruleId,
+            string ruleName)
+        {
+            if (_service == null || string.IsNullOrWhiteSpace(tableLogical))
+                return;
+
+            try
+            {
+                var wq = new QueryExpression("workflow")
+                {
+                    ColumnSet = new ColumnSet("workflowid", "name", "description", "statecode")
+                };
+                wq.Criteria.AddCondition("primaryentity", ConditionOperator.Equal, tableLogical);
+                wq.Criteria.AddCondition("category", ConditionOperator.Equal, 2); // 2 = Business Rule
+                wq.Criteria.AddCondition("type", ConditionOperator.Equal, 1);     // 1 = Definition
+
+                var wfRes = _service.RetrieveMultiple(wq);
+                foreach (var w in wfRes.Entities)
+                {
+                    string wName = w.GetAttributeValue<string>("name") ?? "";
+                    string wDesc = w.GetAttributeValue<string>("description") ?? "";
+                    bool match =
+                        (!string.IsNullOrWhiteSpace(ruleName) && string.Equals(wName.Trim(), ruleName.Trim(), StringComparison.OrdinalIgnoreCase)) ||
+                        (!string.IsNullOrWhiteSpace(ruleId) && string.Equals(wName.Trim(), ruleId.Trim(), StringComparison.OrdinalIgnoreCase)) ||
+                        (!string.IsNullOrWhiteSpace(ruleId) && wDesc.IndexOf(ruleId, StringComparison.OrdinalIgnoreCase) >= 0);
+
+                    if (match)
+                    {
+                        var sc = w.GetAttributeValue<OptionSetValue>("statecode");
+                        if (sc != null && sc.Value != 0)
+                        {
+                            try
+                            {
+                                var deactReq = new OrganizationRequest("SetState");
+                                deactReq["EntityMoniker"] = new EntityReference("workflow", w.Id);
+                                deactReq["State"] = new OptionSetValue(0);
+                                deactReq["Status"] = new OptionSetValue(1);
+                                _service.Execute(deactReq);
+                            }
+                            catch { }
+                        }
+
+                        DeleteProcessTriggersForWorkflow(_service, w.Id);
+                        _service.Delete("workflow", w.Id);
+                        Log(string.Format("Deleted native Dataverse Business Rule '{0}' ({1}) from '{2}'.", wName, w.Id, tableLogical), LogLevel.Success);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Log(string.Format("Notice deleting native Business Rule '{0}': {1}", ruleName ?? ruleId, GetFullExceptionMessage(ex)), LogLevel.Warning);
+            }
         }
 
         private void ExecuteHtmlDashboardChanges(
@@ -5124,12 +5985,14 @@ namespace DataverseAI.TextToSolution.AppCode.Services
                     : string.Format("{0}_{1}_scripts.js", p, tblName);
                 string scriptDisplayName = string.Format("{0} Form Scripts", table.DisplayName);
 
-                // Use custom AI-generated script code if available from Phase 4
+                // Use custom AI-generated script code or patches if available
                 string jsCode = null;
                 var customScript = table.ClientScripts != null ? table.ClientScripts.FirstOrDefault() : null;
-                if (customScript != null && !string.IsNullOrWhiteSpace(customScript.JavaScriptCode))
+                bool hasPendingPatches = (table.ScriptPatches != null && table.ScriptPatches.Count > 0) ||
+                                         (customScript != null && customScript.ScriptPatches != null && customScript.ScriptPatches.Count > 0);
+                if (customScript != null && (!string.IsNullOrWhiteSpace(customScript.JavaScriptCode) || hasPendingPatches))
                 {
-                    jsCode = customScript.JavaScriptCode;
+                    jsCode = customScript.JavaScriptCode ?? "";
                     if (!string.IsNullOrWhiteSpace(customScript.ScriptName))
                     {
                         scriptName = customScript.ScriptName;
@@ -5204,10 +6067,19 @@ function {1}_onLoad(executionContext) {{
                         }
 
                         jsCode = SchemaJsonParser.ApplyScriptPatches(currentCode, patches);
+                        if (string.IsNullOrWhiteSpace(jsCode))
+                        {
+                            jsCode = "// No active custom JavaScript functions.\r\n";
+                        }
                         if (customScript != null)
                         {
                             customScript.JavaScriptCode = jsCode;
                         }
+                    }
+
+                    if (string.IsNullOrWhiteSpace(jsCode))
+                    {
+                        jsCode = "// No active custom JavaScript functions.\r\n";
                     }
 
                     var updateWr = new Entity("webresource");

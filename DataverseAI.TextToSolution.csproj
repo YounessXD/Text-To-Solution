@@ -76,10 +76,14 @@
     <Compile Include="AppCode\Services\AiService.cs" />
     <Compile Include="AppCode\Services\DataverseDeploymentService.cs" />
     <Compile Include="AppCode\Services\DataverseSolutionLoader.cs" />
+    <Compile Include="AppCode\Services\SolutionHistoryService.cs" />
     <Compile Include="Forms\CleanSolutionDialog.cs">
       <SubType>Form</SubType>
     </Compile>
     <Compile Include="Forms\SettingsDialog.cs">
+      <SubType>Form</SubType>
+    </Compile>
+    <Compile Include="Forms\SolutionHistoryDialog.cs">
       <SubType>Form</SubType>
     </Compile>
     <Compile Include="AppCode\Models\Modification\ModificationRequest.cs" />

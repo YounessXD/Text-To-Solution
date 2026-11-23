@@ -12,7 +12,8 @@ namespace DataverseAI.TextToSolution.AppCode.Services.Modification
             TablePlan targetTable,
             List<TablePlan> relatedTables,
             string publisherPrefix,
-            string userInstruction)
+            string userInstruction,
+            IEnumerable<string> selectedScopes = null)
         {
             if (targetTable == null) throw new ArgumentNullException("targetTable");
 
@@ -108,26 +109,43 @@ namespace DataverseAI.TextToSolution.AppCode.Services.Modification
             sb.AppendLine();
 
             sb.AppendLine("=== CURRENT ACTIVE BUSINESS RULES & PROCESS LOGIC ===");
-            var activeRules = (targetTable.BusinessRules != null && targetTable.BusinessRules.Count > 0)
+            var nativeRules = (targetTable.BusinessRules != null && targetTable.BusinessRules.Count > 0)
                 ? targetTable.BusinessRules
-                : DataverseAtomicArsenal.ExtractBusinessRulesFromScripts(targetTable);
-            if (activeRules != null && activeRules.Count > 0)
+                : new List<BusinessRulePlan>();
+            var scriptExtractedRules = DataverseAtomicArsenal.ExtractBusinessRulesFromScripts(targetTable);
+
+            if (nativeRules.Count > 0)
             {
-                foreach (var br in activeRules)
+                foreach (var br in nativeRules)
                 {
                     if (br == null) continue;
-                    sb.AppendLine(string.Format("  - Rule ID: \"{0}\" | Name: \"{1}\" | Logic: {2}",
-                        br.RuleId, br.Name, br.Description));
+                    string srcTag = br.IsNativeWorkflow ? "Native Workflow category=2" : "Rule Plan";
+                    sb.AppendLine(string.Format("  - Rule ID: \"{0}\" | Name: \"{1}\" | Source: [{2}] | Logic: {3}",
+                        br.RuleId, br.Name, srcTag, br.Description));
                     if (!string.IsNullOrWhiteSpace(br.RawMetaJson))
                     {
                         sb.AppendLine(string.Format("    Structured Definition: {0}", br.RawMetaJson));
                     }
                 }
             }
-            else
+            if (scriptExtractedRules != null && scriptExtractedRules.Count > 0)
+            {
+                foreach (var sbr in scriptExtractedRules)
+                {
+                    if (sbr == null) continue;
+                    bool alreadyListed = nativeRules.Any(r => r != null && string.Equals(r.RuleId, sbr.RuleId, StringComparison.OrdinalIgnoreCase));
+                    sb.AppendLine(string.Format("  - JS Script Rule ID: \"{0}\" | Name: \"{1}\" | Source: [JS WebResource Script{2}] | Logic: {3}",
+                        sbr.RuleId, sbr.Name, alreadyListed ? " (duplicate JS function still present in WebResource!)" : "", sbr.Description));
+                }
+            }
+            if (nativeRules.Count == 0 && (scriptExtractedRules == null || scriptExtractedRules.Count == 0))
             {
                 sb.AppendLine("  (No custom business rules defined yet on this table)");
             }
+            sb.AppendLine();
+
+            sb.AppendLine("=== CURRENT CLIENT JAVASCRIPT LIBRARIES & FORM EVENT HANDLERS (OnLoad / OnChange / OnSave) ===");
+            AppendClientScriptAndEventContext(sb, targetTable);
             sb.AppendLine();
 
             if (relatedTables != null && relatedTables.Count > 0)
@@ -158,6 +176,14 @@ namespace DataverseAI.TextToSolution.AppCode.Services.Modification
 
             sb.AppendLine("=== USER MODIFICATION INSTRUCTION ===");
             sb.AppendLine(string.Format("\"{0}\"", userInstruction != null ? userInstruction.Trim() : ""));
+            if (selectedScopes != null)
+            {
+                var scopeList = selectedScopes.Where(s => !string.IsNullOrWhiteSpace(s)).ToList();
+                if (scopeList.Count > 0)
+                {
+                    sb.AppendLine(string.Format("Active UI Scopes Selected by User: [{0}]", string.Join(", ", scopeList)));
+                }
+            }
             sb.AppendLine();
 
             sb.AppendLine("=== ARCHITECTURAL CONTRACT & MULTI-ACTION ATOMIC ARSENAL ===");
@@ -246,7 +272,14 @@ namespace DataverseAI.TextToSolution.AppCode.Services.Modification
             sb.AppendLine("     * \"add_dynamic_option_filter_rule\": { \"target\": \"choiceFieldToFilter\", \"triggerField\": \"phaseField\", \"triggerValues\": [\"النقض\"], \"options\": [\"التبليغ\", \"التبليغ والتنفيد\", \"إستئناف\", \"النقض\"] }");
             sb.AppendLine("     * \"add_field_validation_rule\": { \"target\": \"fieldLogicalName\", \"minValue\": 0, \"maxValue\": 100, \"regexPattern\": \"...\", \"errorMessage\": \"...\" }");
             sb.AppendLine("     * \"upsert_js_function\" / \"delete_js_function\": { \"functionName\": \"...\", \"jsCode\": \"function ...\" }");
-            sb.AppendLine("     * \"bind_form_event\" / \"unbind_form_event\": { \"eventType\": \"onload|onsave|onchange\", \"target\": \"fieldLogicalName\", \"functionName\": \"...\" }");
+            sb.AppendLine("     * \"bind_form_event\" / \"unbind_form_event\": { \"eventType\": \"onload|onchange|onsave\", \"target\": \"fieldLogicalName\", \"functionName\": \"...\" }");
+            sb.AppendLine("   CRITICAL JAVASCRIPT vs NATIVE BUSINESS RULE DISAMBIGUATION:");
+            sb.AppendLine("   - Look at BOTH sections above: 'CURRENT ACTIVE BUSINESS RULES' (Native Règles métier) AND 'CURRENT CLIENT JAVASCRIPT LIBRARIES & FORM EVENT HANDLERS' (JS code + OnLoad/OnChange/OnSave handlers).");
+            sb.AppendLine("   - When the user asks to remove, edit, or clean up logic from **JavaScript / JS code / webresource / function / OnLoad / OnChange / OnSave**:");
+            sb.AppendLine("     1) Inspect 'CURRENT CLIENT JAVASCRIPT LIBRARIES & FORM EVENT HANDLERS' above to find the exact JS function name(s) and handler binding(s).");
+            sb.AppendLine("     2) To delete a JS function completely: emit \"delete_js_function\" ({ \"op\": \"delete_js_function\", \"functionName\": \"<exactFn>\" }) AND \"unbind_form_event\" ({ \"op\": \"unbind_form_event\", \"functionName\": \"<exactFn>\", \"eventType\": \"onload|onchange|onsave\" }) — or omit \"eventType\" to unbind ALL onload/onchange/onsave handlers for that function.");
+            sb.AppendLine("     3) To remove only ONE piece of logic inside a larger JS function while keeping other logic: emit \"upsert_js_function\" with the cleaned \"jsCode\".");
+            sb.AppendLine("     4) NEVER emit \"delete_business_rule\" when the user asked to remove JS code or form events — ONLY use \"delete_business_rule\" when deleting a Native Business Rule (Règle métier)!");
             sb.AppendLine("   [Public Views (List Views), Surgical Column Positioning & FetchXML Filtering Arsenal (25 View Primitives)]");
             sb.AppendLine("   CRITICAL VIEW RULE: When adding, moving, or positioning a column in the View List (e.g. \"make 'Capacité mini' the 2nd column\"), ALWAYS preserve all existing columns in the view! Use 'view_insert_or_move_column_at_position' (1-based columnPosition) or 'view_move_column_before'/'view_move_column_after'. NEVER wipe out the other columns!");
             sb.AppendLine("   - \"view_insert_or_move_column_at_position\": { \"target\": \"fieldLogicalName\", \"columnPosition\": 2, \"width\": 150 }  (1-based index: 1=first column, 2=second column, etc. Preserves all other view columns!)");
@@ -292,6 +325,143 @@ namespace DataverseAI.TextToSolution.AppCode.Services.Modification
             sb.AppendLine(GetMainFormJsonSchema());
 
             return sb.ToString();
+        }
+
+        private static void AppendClientScriptAndEventContext(StringBuilder sb, TablePlan targetTable)
+        {
+            if (targetTable == null)
+            {
+                sb.AppendLine("  (No client scripts or form event handlers loaded)");
+                return;
+            }
+
+            bool hasAnyScript = targetTable.ClientScripts != null && targetTable.ClientScripts.Count > 0;
+            var xmlHandlers = ExtractHandlersFromBaselineFormXml(targetTable.BaselineFormXml);
+
+            if (!hasAnyScript && xmlHandlers.Count == 0)
+            {
+                sb.AppendLine("  (No client JavaScript webresources or form event handlers currently registered on this table)");
+                return;
+            }
+
+            var seenHandlerKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            if (hasAnyScript)
+            {
+                foreach (var script in targetTable.ClientScripts)
+                {
+                    if (script == null) continue;
+                    string sName = !string.IsNullOrWhiteSpace(script.ScriptName) ? script.ScriptName : "(unnamed script)";
+                    string code = script.JavaScriptCode ?? string.Empty;
+
+                    sb.AppendLine(string.Format("  Script WebResource: \"{0}\" (Length: {1} chars)", sName, code.Length));
+
+                    var fnNames = ExtractJsFunctionNames(code);
+                    sb.AppendLine(string.Format("  Defined JS Functions: [{0}]", fnNames.Count > 0 ? string.Join(", ", fnNames) : "none"));
+
+                    if (script.EventHandlers != null && script.EventHandlers.Count > 0)
+                    {
+                        sb.AppendLine("  Bound Event Handlers on Form:");
+                        foreach (var eh in script.EventHandlers)
+                        {
+                            if (eh == null) continue;
+                            string key = string.Format("{0}|{1}|{2}", eh.EventType ?? "", eh.FunctionName ?? "", eh.FieldTarget ?? "");
+                            seenHandlerKeys.Add(key);
+                            string fieldDesc = !string.IsNullOrWhiteSpace(eh.FieldTarget) ? ("Field: " + eh.FieldTarget) : "Form-level";
+                            sb.AppendLine(string.Format("    - Event: {0} | Function: \"{1}\" | {2} | PassContext: {3}",
+                                eh.EventType ?? "onload", eh.FunctionName ?? "", fieldDesc, eh.PassExecutionContext));
+                        }
+                    }
+
+                    if (!string.IsNullOrWhiteSpace(code))
+                    {
+                        string clipped = code.Length > 6000 ? code.Substring(0, 6000) + "\n// ... (truncated)" : code;
+                        sb.AppendLine("  JavaScript Code:");
+                        sb.AppendLine("  ```javascript");
+                        sb.AppendLine(clipped);
+                        sb.AppendLine("  ```");
+                    }
+                }
+            }
+
+            var extraHandlers = xmlHandlers.Where(h => !seenHandlerKeys.Contains(h.Key)).ToList();
+            if (extraHandlers.Count > 0)
+            {
+                sb.AppendLine("  Additional Form XML Event Handlers (OnLoad / OnChange / OnSave):");
+                foreach (var h in extraHandlers)
+                {
+                    sb.AppendLine("    - " + h.Summary);
+                }
+            }
+        }
+
+        private class FormXmlHandlerInfo
+        {
+            public string Key { get; set; }
+            public string Summary { get; set; }
+        }
+
+        private static List<FormXmlHandlerInfo> ExtractHandlersFromBaselineFormXml(string formXml)
+        {
+            var list = new List<FormXmlHandlerInfo>();
+            if (string.IsNullOrWhiteSpace(formXml)) return list;
+
+            try
+            {
+                var doc = System.Xml.Linq.XDocument.Parse(formXml);
+                foreach (var evElem in doc.Descendants().Where(e => e.Name.LocalName.Equals("event", StringComparison.OrdinalIgnoreCase)))
+                {
+                    string evName = ((string)evElem.Attribute("name") ?? "").Trim();
+                    string attr = ((string)evElem.Attribute("attribute") ?? "").Trim();
+                    foreach (var hElem in evElem.Descendants().Where(e => e.Name.LocalName.Equals("Handler", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        string fn = ((string)hElem.Attribute("functionName") ?? "").Trim();
+                        string lib = ((string)hElem.Attribute("libraryName") ?? "").Trim();
+                        if (string.IsNullOrWhiteSpace(fn)) continue;
+
+                        string key = string.Format("{0}|{1}|{2}", evName, fn, attr);
+                        string fieldDesc = !string.IsNullOrWhiteSpace(attr) ? ("Field: " + attr) : "Form-level";
+                        list.Add(new FormXmlHandlerInfo
+                        {
+                            Key = key,
+                            Summary = string.Format("Event: {0} | Function: \"{1}\" | Library: \"{2}\" | {3}", evName, fn, lib, fieldDesc)
+                        });
+                    }
+                }
+            }
+            catch { }
+
+            return list;
+        }
+
+        private static List<string> ExtractJsFunctionNames(string jsCode)
+        {
+            var names = new List<string>();
+            if (string.IsNullOrWhiteSpace(jsCode)) return names;
+
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var patterns = new[]
+            {
+                @"\bfunction\s+([a-zA-Z_$][a-zA-Z0-9_$]*)\s*\(",
+                @"\b(?:var|let|const)\s+([a-zA-Z_$][a-zA-Z0-9_$]*)\s*=\s*(?:async\s+)?function\b",
+                @"\b(?:var|let|const)\s+([a-zA-Z_$][a-zA-Z0-9_$]*)\s*=\s*(?:\([^)]*\)|[a-zA-Z_$][\w$]*)\s*=>\s*\{",
+                @"(?:^|[\r\n;])\s*(?:window\.)?([a-zA-Z_$][a-zA-Z0-9_$.]*)\s*=\s*(?:async\s+)?function\b"
+            };
+
+            foreach (var pat in patterns)
+            {
+                foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(jsCode, pat))
+                {
+                    if (m.Success && m.Groups.Count > 1)
+                    {
+                        string fn = m.Groups[1].Value.Trim();
+                        if (!string.IsNullOrWhiteSpace(fn) && seen.Add(fn))
+                            names.Add(fn);
+                    }
+                }
+            }
+
+            return names;
         }
 
         public static string GetMainFormJsonSchema()

@@ -462,6 +462,33 @@ namespace DataverseAI.TextToSolution.Tests
             assert(hasStartDate && hasEndDate, "Test 7a: view_add_date_range_filter adds on-or-after and on-or-before conditions to FetchXML");
             assert(hasChoiceInt, "Test 7b: view_add_filter_condition resolves Choice label 'Rabat-Salé-Kénitra' to OptionSet integer value 100000001");
 
+            // -------------------------------------------------------------
+            // TEST 8: Unbinding last Form Event Handler removes empty <event> AND <events> (FormXML XSD compliance)
+            // -------------------------------------------------------------
+            var doc8 = XDocument.Parse(@"<form>
+  <tabs><tab name=""tab_general""><columns><column width=""100%""><sections><section name=""sec_main""><rows /></section></sections></column></columns></tab></tabs>
+  <formLibraries><Library name=""dxc_parcindustriel_scripts.js"" libraryUniqueId=""{11111111-1111-1111-1111-111111111111}"" /></formLibraries>
+  <events>
+    <event name=""onload"" application=""false"" active=""true"">
+      <Handlers>
+        <Handler functionName=""dxc_parcindustriel_onLoad"" libraryName=""dxc_parcindustriel_scripts.js"" handlerUniqueId=""{22222222-2222-2222-2222-222222222222}"" enabled=""true"" parameters="""" passExecutionContext=""true"" />
+      </Handlers>
+    </event>
+  </events>
+</form>");
+            var unbindCs8 = new ChangeSet { TableLogicalName = "dxc_parcindustriel" };
+            unbindCs8.Changes.Add(new PlannedChange
+            {
+                Type = ChangeType.UnbindFormEvent,
+                Scope = ModificationScope.MainForm,
+                TargetElement = "dxc_parcindustriel_onLoad",
+                IsDeletion = true,
+                Metadata = new AtomicOperationContract { Op = "unbind_form_event", FunctionName = "dxc_parcindustriel_onLoad", EventType = "onload" }
+            });
+            bool mod8 = deployer.ApplyMainFormChangeSetToXml(doc8, unbindCs8, parcTable, plan);
+            assert(mod8 && !doc8.Descendants("Handler").Any() && !doc8.Descendants("event").Any() && !doc8.Descendants("events").Any(),
+                "Test 8a: Unbinding the last form handler removes empty <event> and empty <events> container to satisfy Dataverse FormXML XSD");
+
             Console.WriteLine(string.Format("=== XML Patcher Tests Complete: {0} Passed, {1} Failed ===", passed, failed));
             return failed;
         }

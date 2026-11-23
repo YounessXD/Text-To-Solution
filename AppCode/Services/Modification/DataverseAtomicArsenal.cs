@@ -1731,6 +1731,8 @@ namespace DataverseAI.TextToSolution.AppCode.Services.Modification
             };
             string metaJson = JsonConvert.SerializeObject(metaObj, Formatting.None);
 
+            string xamlPayload = SynthesizeNativeBusinessRuleXaml(table, op, "9.0.0.0", true);
+
             rulePlan = new BusinessRulePlan
             {
                 RuleId = functionName,
@@ -1745,6 +1747,8 @@ namespace DataverseAI.TextToSolution.AppCode.Services.Modification
                 ThenActionsSummary = thenSummary,
                 ElseActionsSummary = elseSummary,
                 RawMetaJson = metaJson,
+                RawXaml = xamlPayload,
+                IsNativeWorkflow = true,
                 Action = ComponentAction.Update
             };
 
@@ -2382,6 +2386,1015 @@ namespace DataverseAI.TextToSolution.AppCode.Services.Modification
             }
 
             return results;
+        }
+
+        // =========================================================================================
+        // NATIVE DATAVERSE / DYNAMICS 365 BUSINESS RULE WF4 XAML SYNTHESIZER & PARSER (category = 2)
+        // Generates genuine Microsoft.Crm.Workflow.Activities.ConditionSequence + mcwc:* XAML
+        // so Business Rules appear and execute natively inside Dynamics 365 / Power Apps!
+        // =========================================================================================
+
+        /// <summary>
+        /// Returns true ONLY when a rule contains actions that native Dynamics 365 Business Rules (category = 2)
+        /// cannot execute natively (e.g. hiding/showing tabs or sections, dynamically removing Choice options,
+        /// or form-wide banner notifications). Standard field visibility, lock/unlock, required/optional,
+        /// set field value, clear value, and field error notifications are 100% native Business Rules!
+        /// </summary>
+        public static bool RequiresClientJavaScriptFallback(TablePlan table, AtomicOperationContract rawOp)
+        {
+            var op = NormalizeToBusinessRuleContract(table, rawOp);
+            var allActions = new List<BusinessRuleActionContract>();
+            if (op.ThenActions != null) allActions.AddRange(op.ThenActions);
+            if (op.ElseActions != null) allActions.AddRange(op.ElseActions);
+
+            foreach (var a in allActions)
+            {
+                if (a == null || string.IsNullOrWhiteSpace(a.ActionType)) continue;
+                string t = a.ActionType.Trim().ToLowerInvariant();
+                if (t.Contains("section") || t.Contains("tab") || t.Contains("option") ||
+                    t == "show_form_notification" || t == "clear_form_notification" ||
+                    t == "calculate_field" || t == "set_formula" || t == "calculate")
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        public static string SynthesizeNativeBusinessRuleXaml(
+            TablePlan table,
+            AtomicOperationContract rawOp,
+            string sdkVersion = "9.0.0.0",
+            bool includeMcwcClientActivities = true,
+            Func<string, string, string> optionValueResolver = null,
+            bool includeStepLabels = false,
+            int languageCode = 1033,
+            Guid? workflowId = null)
+        {
+            var op = NormalizeToBusinessRuleContract(table, rawOp);
+            string ver = !string.IsNullOrWhiteSpace(sdkVersion) ? sdkVersion.Trim() : "9.0.0.0";
+            int langLcid = languageCode > 0 ? languageCode : 1033;
+            string wfClassName = "XrmWorkflow" + (workflowId.HasValue && workflowId.Value != Guid.Empty
+                ? workflowId.Value.ToString("N")
+                : "00000000000000000000000000000000");
+            string entityLogical = (table != null && !string.IsNullOrWhiteSpace(table.SchemaName))
+                ? table.SchemaName.ToLowerInvariant().Trim()
+                : "account";
+            string primaryAttr = (table != null && !string.IsNullOrWhiteSpace(table.PrimaryAttributeName))
+                ? table.PrimaryAttributeName.ToLowerInvariant().Trim()
+                : (entityLogical.Contains("_") ? entityLogical.Split('_')[0] + "_name" : "name");
+
+            var conditions = new List<BusinessRuleConditionContract>();
+            if (op.RuleConditions != null)
+            {
+                foreach (var c in op.RuleConditions)
+                {
+                    if (c == null || string.IsNullOrWhiteSpace(c.Field)) continue;
+                    string resolvedField = ResolveFieldLogicalName(table, c.Field);
+                    if (string.IsNullOrWhiteSpace(resolvedField)) continue;
+                    var vals = new List<string>();
+                    if (c.Values != null && c.Values.Count > 0) vals.AddRange(c.Values.Where(v => v != null));
+                    if (!string.IsNullOrWhiteSpace(c.Value) && !vals.Contains(c.Value)) vals.Add(c.Value);
+                    conditions.Add(new BusinessRuleConditionContract
+                    {
+                        Field = resolvedField,
+                        Operator = !string.IsNullOrWhiteSpace(c.Operator) ? c.Operator : "eq",
+                        Value = vals.Count > 0 ? vals[0] : (c.Value ?? ""),
+                        Values = vals
+                    });
+                }
+            }
+
+            if (conditions.Count == 0)
+            {
+                conditions.Add(new BusinessRuleConditionContract
+                {
+                    Field = primaryAttr,
+                    Operator = "not-null",
+                    Value = "",
+                    Values = new List<string>()
+                });
+            }
+
+            var thenActions = new List<BusinessRuleActionContract>();
+            if (op.ThenActions != null)
+            {
+                foreach (var ta in op.ThenActions)
+                {
+                    if (ta == null || string.IsNullOrWhiteSpace(ta.ActionType)) continue;
+                    thenActions.Add(CloneAndResolveActionTargets(table, ta));
+                }
+            }
+
+            var rawElseActions = new List<BusinessRuleActionContract>();
+            if (op.ElseActions != null)
+            {
+                foreach (var ea in op.ElseActions)
+                {
+                    if (ea == null || string.IsNullOrWhiteSpace(ea.ActionType)) continue;
+                    rawElseActions.Add(CloneAndResolveActionTargets(table, ea));
+                }
+            }
+
+            var effectiveElseActions = SynthesizeAutoReverseElseActions(thenActions, rawElseActions);
+            bool hasElseBranch = effectiveElseActions != null && effectiveElseActions.Count > 0;
+            bool isOrLogical = !string.IsNullOrWhiteSpace(op.LogicalGroup) &&
+                               op.LogicalGroup.Trim().Equals("or", StringComparison.OrdinalIgnoreCase);
+
+            bool usesSetMessage =
+                thenActions.Any(a => a != null && (string.Equals(a.ActionType, "show_error", StringComparison.OrdinalIgnoreCase) || string.Equals(a.ActionType, "set_notification", StringComparison.OrdinalIgnoreCase))) ||
+                (effectiveElseActions != null && effectiveElseActions.Any(a => a != null && (string.Equals(a.ActionType, "show_error", StringComparison.OrdinalIgnoreCase) || string.Equals(a.ActionType, "set_notification", StringComparison.OrdinalIgnoreCase))));
+
+            var sb = new StringBuilder();
+            string mcwoNs = (usesSetMessage || includeStepLabels)
+                ? string.Format(" xmlns:mcwo=\"clr-namespace:Microsoft.Crm.Workflow.ObjectModel;assembly=Microsoft.Crm, Version={0}, Culture=neutral, PublicKeyToken=31bf3856ad364e35\"", ver)
+                : "";
+            sb.AppendLine("<?xml version=\"1.0\" encoding=\"utf-16\"?>");
+            sb.AppendLine(string.Format(
+                "<Activity x:Class=\"{2}\" xmlns=\"http://schemas.microsoft.com/netfx/2009/xaml/activities\" xmlns:mcwc=\"clr-namespace:Microsoft.Crm.Workflow.ClientActivities;assembly=Microsoft.Crm.Workflow, Version={0}, Culture=neutral, PublicKeyToken=31bf3856ad364e35\"{1} xmlns:mva=\"clr-namespace:Microsoft.VisualBasic.Activities;assembly=System.Activities, Version=4.0.0.0, Culture=neutral, PublicKeyToken=31bf3856ad364e35\" xmlns:mxs=\"clr-namespace:Microsoft.Xrm.Sdk;assembly=Microsoft.Xrm.Sdk, Version={0}, Culture=neutral, PublicKeyToken=31bf3856ad364e35\" xmlns:mxsq=\"clr-namespace:Microsoft.Xrm.Sdk.Query;assembly=Microsoft.Xrm.Sdk, Version={0}, Culture=neutral, PublicKeyToken=31bf3856ad364e35\" xmlns:mxswa=\"clr-namespace:Microsoft.Xrm.Sdk.Workflow.Activities;assembly=Microsoft.Xrm.Sdk.Workflow, Version={0}, Culture=neutral, PublicKeyToken=31bf3856ad364e35\" xmlns:s=\"clr-namespace:System;assembly=mscorlib, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089\" xmlns:scg=\"clr-namespace:System.Collections.Generic;assembly=mscorlib, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089\" xmlns:sco=\"clr-namespace:System.Collections.ObjectModel;assembly=mscorlib, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089\" xmlns:srs=\"clr-namespace:System.Runtime.Serialization;assembly=System.Runtime.Serialization, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089\" xmlns:this=\"clr-namespace:\" xmlns:x=\"http://schemas.microsoft.com/winfx/2006/xaml\">",
+                ver, mcwoNs, wfClassName));
+            sb.AppendLine("  <x:Members>");
+            sb.AppendLine("    <x:Property Name=\"InputEntities\" Type=\"InArgument(scg:IDictionary(x:String, mxs:Entity))\" />");
+            sb.AppendLine("    <x:Property Name=\"CreatedEntities\" Type=\"InArgument(scg:IDictionary(x:String, mxs:Entity))\" />");
+            sb.AppendLine("  </x:Members>");
+            sb.AppendLine(string.Format("  <this:{0}.InputEntities>", wfClassName));
+            sb.AppendLine("    <InArgument x:TypeArguments=\"scg:IDictionary(x:String, mxs:Entity)\" />");
+            sb.AppendLine(string.Format("  </this:{0}.InputEntities>", wfClassName));
+            sb.AppendLine(string.Format("  <this:{0}.CreatedEntities>", wfClassName));
+            sb.AppendLine("    <InArgument x:TypeArguments=\"scg:IDictionary(x:String, mxs:Entity)\" />");
+            sb.AppendLine(string.Format("  </this:{0}.CreatedEntities>", wfClassName));
+            sb.AppendLine("  <mva:VisualBasic.Settings>Assembly references and imported namespaces for internal implementation</mva:VisualBasic.Settings>");
+            sb.AppendLine("  <mxswa:Workflow>");
+            sb.AppendLine(string.Format("    <mxswa:ActivityReference AssemblyQualifiedName=\"Microsoft.Crm.Workflow.Activities.ConditionSequence, Microsoft.Crm.Workflow, Version={0}, Culture=neutral, PublicKeyToken=31bf3856ad364e35\" DisplayName=\"ConditionStep1\">", ver));
+            sb.AppendLine("      <mxswa:ActivityReference.Arguments>");
+            sb.AppendLine("        <InArgument x:TypeArguments=\"x:Boolean\" x:Key=\"Wait\">False</InArgument>");
+            sb.AppendLine("      </mxswa:ActivityReference.Arguments>");
+            sb.AppendLine("      <mxswa:ActivityReference.Properties>");
+            sb.AppendLine("        <sco:Collection x:TypeArguments=\"Variable\" x:Key=\"Variables\">");
+            sb.AppendLine("          <Variable x:TypeArguments=\"x:Boolean\" Default=\"False\" Name=\"ConditionBranchStep2_condition\" />");
+
+            int varCounter = 1;
+            var condVarMap = new List<Tuple<BusinessRuleConditionContract, string, string, string>>(); // cond, propVar, valVar, boolResultVar
+            for (int i = 0; i < conditions.Count; i++)
+            {
+                var c = conditions[i];
+                string xamlOp = MapOperatorToXamlConditionOperator(c.Operator);
+                bool isUnary = (xamlOp == "Null" || xamlOp == "NotNull");
+                string boolVar = conditions.Count == 1
+                    ? "ConditionBranchStep2_condition"
+                    : string.Format("ConditionBranchStep2_{0}", varCounter++);
+                string propVar = string.Format("ConditionBranchStep2_{0}", varCounter++);
+                string valVar = isUnary ? null : string.Format("ConditionBranchStep2_{0}", varCounter++);
+
+                if (conditions.Count > 1)
+                {
+                    sb.AppendLine(string.Format("          <Variable x:TypeArguments=\"x:Boolean\" Default=\"False\" Name=\"{0}\" />", boolVar));
+                }
+                sb.AppendLine(string.Format("          <Variable x:TypeArguments=\"x:Object\" Name=\"{0}\" />", propVar));
+                if (valVar != null)
+                {
+                    sb.AppendLine(string.Format("          <Variable x:TypeArguments=\"x:Object\" Name=\"{0}\" />", valVar));
+                }
+                condVarMap.Add(Tuple.Create(c, propVar, valVar, boolVar));
+            }
+
+            if (hasElseBranch)
+            {
+                sb.AppendLine("          <Variable x:TypeArguments=\"x:Boolean\" Default=\"False\" Name=\"True\" />");
+                sb.AppendLine("          <Variable x:TypeArguments=\"x:Object\" Name=\"ConditionBranchStep3_1\" />");
+            }
+
+            sb.AppendLine("        </sco:Collection>");
+            sb.AppendLine("        <sco:Collection x:TypeArguments=\"Activity\" x:Key=\"Activities\">");
+
+            // Emit GetEntityProperty + EvaluateExpression + EvaluateCondition for each condition
+            foreach (var item in condVarMap)
+            {
+                var c = item.Item1;
+                string propVar = item.Item2;
+                string valVar = item.Item3;
+                string boolVar = item.Item4;
+                string xamlOp = MapOperatorToXamlConditionOperator(c.Operator);
+                bool isUnary = (xamlOp == "Null" || xamlOp == "NotNull");
+
+                sb.AppendLine(string.Format("          <mxswa:GetEntityProperty Attribute=\"{0}\" Entity=\"[InputEntities(&quot;primaryEntity&quot;)]\" EntityName=\"{1}\" Value=\"[{2}]\">",
+                    EscapeXmlAttr(c.Field), EscapeXmlAttr(entityLogical), propVar));
+                sb.AppendLine("            <mxswa:GetEntityProperty.TargetType>");
+                sb.AppendLine("              <InArgument x:TypeArguments=\"s:Type\">");
+                sb.AppendLine("                <mxswa:ReferenceLiteral x:TypeArguments=\"s:Type\">");
+                sb.AppendLine("                  <x:Null />");
+                sb.AppendLine("                </mxswa:ReferenceLiteral>");
+                sb.AppendLine("              </InArgument>");
+                sb.AppendLine("            </mxswa:GetEntityProperty.TargetType>");
+                sb.AppendLine("          </mxswa:GetEntityProperty>");
+
+                if (!isUnary && valVar != null)
+                {
+                    string crmPropType, resolvedLiteral, crmTypeTag, dotNetType;
+                    ResolveCrmWorkflowPropertyType(table, c.Field, c.Value, xamlOp, optionValueResolver, out crmPropType, out resolvedLiteral, out crmTypeTag, out dotNetType);
+
+                    bool isOptionSet = crmPropType.EndsWith("OptionSetValue", StringComparison.Ordinal);
+                    string paramsExpr = isOptionSet
+                        ? string.Format("[New Object() {{ {0}, \"{1}\", \"{2}\" }}]", crmPropType, EscapeXmlAttr(resolvedLiteral), crmTypeTag)
+                        : string.Format("[New Object() {{ {0}, \"{1}\" }}]", crmPropType, EscapeXmlAttr(resolvedLiteral));
+
+                    sb.AppendLine(string.Format("          <mxswa:ActivityReference AssemblyQualifiedName=\"Microsoft.Crm.Workflow.Activities.EvaluateExpression, Microsoft.Crm.Workflow, Version={0}, Culture=neutral, PublicKeyToken=31bf3856ad364e35\" DisplayName=\"EvaluateExpression\">", ver));
+                    sb.AppendLine("            <mxswa:ActivityReference.Arguments>");
+                    sb.AppendLine("              <InArgument x:TypeArguments=\"x:String\" x:Key=\"ExpressionOperator\">CreateCrmType</InArgument>");
+                    sb.AppendLine(string.Format("              <InArgument x:TypeArguments=\"s:Object[]\" x:Key=\"Parameters\">{0}</InArgument>", paramsExpr));
+                    sb.AppendLine("              <InArgument x:TypeArguments=\"s:Type\" x:Key=\"TargetType\">");
+                    sb.AppendLine(string.Format("                <mxswa:ReferenceLiteral x:TypeArguments=\"s:Type\" Value=\"{0}\" />", dotNetType));
+                    sb.AppendLine("              </InArgument>");
+                    sb.AppendLine(string.Format("              <OutArgument x:TypeArguments=\"x:Object\" x:Key=\"Result\">[{0}]</OutArgument>", valVar));
+                    sb.AppendLine("            </mxswa:ActivityReference.Arguments>");
+                    sb.AppendLine("          </mxswa:ActivityReference>");
+
+                    sb.AppendLine(string.Format("          <mxswa:ActivityReference AssemblyQualifiedName=\"Microsoft.Crm.Workflow.Activities.EvaluateCondition, Microsoft.Crm.Workflow, Version={0}, Culture=neutral, PublicKeyToken=31bf3856ad364e35\" DisplayName=\"EvaluateCondition\">", ver));
+                    sb.AppendLine("            <mxswa:ActivityReference.Arguments>");
+                    sb.AppendLine(string.Format("              <InArgument x:TypeArguments=\"mxsq:ConditionOperator\" x:Key=\"ConditionOperator\">{0}</InArgument>", xamlOp));
+                    sb.AppendLine(string.Format("              <InArgument x:TypeArguments=\"s:Object[]\" x:Key=\"Parameters\">[New Object() {{ {0} }}]</InArgument>", valVar));
+                    sb.AppendLine(string.Format("              <InArgument x:TypeArguments=\"x:Object\" x:Key=\"Operand\">[{0}]</InArgument>", propVar));
+                    sb.AppendLine(string.Format("              <OutArgument x:TypeArguments=\"x:Boolean\" x:Key=\"Result\">[{0}]</OutArgument>", boolVar));
+                    sb.AppendLine("            </mxswa:ActivityReference.Arguments>");
+                    sb.AppendLine("          </mxswa:ActivityReference>");
+                }
+                else
+                {
+                    sb.AppendLine(string.Format("          <mxswa:ActivityReference AssemblyQualifiedName=\"Microsoft.Crm.Workflow.Activities.EvaluateCondition, Microsoft.Crm.Workflow, Version={0}, Culture=neutral, PublicKeyToken=31bf3856ad364e35\" DisplayName=\"EvaluateCondition\">", ver));
+                    sb.AppendLine("            <mxswa:ActivityReference.Arguments>");
+                    sb.AppendLine(string.Format("              <InArgument x:TypeArguments=\"mxsq:ConditionOperator\" x:Key=\"ConditionOperator\">{0}</InArgument>", xamlOp));
+                    sb.AppendLine("              <x:Null x:Key=\"Parameters\" />");
+                    sb.AppendLine(string.Format("              <InArgument x:TypeArguments=\"x:Object\" x:Key=\"Operand\">[{0}]</InArgument>", propVar));
+                    sb.AppendLine(string.Format("              <OutArgument x:TypeArguments=\"x:Boolean\" x:Key=\"Result\">[{0}]</OutArgument>", boolVar));
+                    sb.AppendLine("            </mxswa:ActivityReference.Arguments>");
+                    sb.AppendLine("          </mxswa:ActivityReference>");
+                }
+            }
+
+            // Combine multiple conditions via EvaluateLogicalCondition if needed
+            if (condVarMap.Count > 1)
+            {
+                string currentLeft = condVarMap[0].Item4;
+                string logOpName = isOrLogical ? "Or" : "And";
+                for (int i = 1; i < condVarMap.Count; i++)
+                {
+                    string rightVar = condVarMap[i].Item4;
+                    string outVar = "ConditionBranchStep2_condition";
+                    sb.AppendLine(string.Format("          <mxswa:ActivityReference AssemblyQualifiedName=\"Microsoft.Crm.Workflow.Activities.EvaluateLogicalCondition, Microsoft.Crm.Workflow, Version={0}, Culture=neutral, PublicKeyToken=31bf3856ad364e35\" DisplayName=\"EvaluateLogicalCondition\">", ver));
+                    sb.AppendLine("            <mxswa:ActivityReference.Arguments>");
+                    sb.AppendLine(string.Format("              <InArgument x:TypeArguments=\"mxsq:LogicalOperator\" x:Key=\"LogicalOperator\">{0}</InArgument>", logOpName));
+                    sb.AppendLine(string.Format("              <InArgument x:TypeArguments=\"x:Boolean\" x:Key=\"LeftOperand\">[{0}]</InArgument>", currentLeft));
+                    sb.AppendLine(string.Format("              <InArgument x:TypeArguments=\"x:Boolean\" x:Key=\"RightOperand\">[{0}]</InArgument>", rightVar));
+                    sb.AppendLine(string.Format("              <OutArgument x:TypeArguments=\"x:Boolean\" x:Key=\"Result\">[{0}]</OutArgument>", outVar));
+                    sb.AppendLine("            </mxswa:ActivityReference.Arguments>");
+                    sb.AppendLine("          </mxswa:ActivityReference>");
+                    currentLeft = outVar;
+                }
+            }
+
+            int stepCounter = 1;
+
+            // ConditionBranchStep2 (IF-THEN Branch) — matches Dynamics 365 v9 PBL Designer format exactly (no StepLabels on ConditionBranch)
+            sb.AppendLine(string.Format("          <mxswa:ActivityReference AssemblyQualifiedName=\"Microsoft.Crm.Workflow.Activities.ConditionBranch, Microsoft.Crm.Workflow, Version={0}, Culture=neutral, PublicKeyToken=31bf3856ad364e35\" DisplayName=\"ConditionBranchStep2\">", ver));
+            sb.AppendLine("            <mxswa:ActivityReference.Arguments>");
+            sb.AppendLine("              <InArgument x:TypeArguments=\"x:Boolean\" x:Key=\"Condition\">[ConditionBranchStep2_condition]</InArgument>");
+            sb.AppendLine("            </mxswa:ActivityReference.Arguments>");
+            sb.AppendLine("            <mxswa:ActivityReference.Properties>");
+            sb.AppendLine(string.Format("              <mxswa:ActivityReference x:Key=\"Then\" AssemblyQualifiedName=\"Microsoft.Crm.Workflow.Activities.Composite, Microsoft.Crm.Workflow, Version={0}, Culture=neutral, PublicKeyToken=31bf3856ad364e35\" DisplayName=\"ConditionBranchStep2\">", ver));
+            sb.AppendLine("                <mxswa:ActivityReference.Properties>");
+            sb.AppendLine("                  <sco:Collection x:TypeArguments=\"Variable\" x:Key=\"Variables\" />");
+            sb.AppendLine("                  <sco:Collection x:TypeArguments=\"Activity\" x:Key=\"Activities\">");
+            EmitXamlActionBranchActivities(sb, table, entityLogical, thenActions, ver, includeMcwcClientActivities, optionValueResolver, langLcid, ref stepCounter);
+            sb.AppendLine("                  </sco:Collection>");
+            sb.AppendLine("                </mxswa:ActivityReference.Properties>");
+            sb.AppendLine("              </mxswa:ActivityReference>");
+            sb.AppendLine("              <x:Null x:Key=\"Else\" />");
+            sb.AppendLine("              <x:String x:Key=\"Description\">Condition</x:String>");
+            sb.AppendLine("            </mxswa:ActivityReference.Properties>");
+            sb.AppendLine("          </mxswa:ActivityReference>");
+
+            // ConditionBranchStep3 (ELSE Branch) — matches native Dynamics 365 v9 PBL Designer pattern (EvaluateExpression Boolean "True" + Condition="[True]")
+            if (hasElseBranch)
+            {
+                sb.AppendLine(string.Format("          <mxswa:ActivityReference AssemblyQualifiedName=\"Microsoft.Crm.Workflow.Activities.EvaluateExpression, Microsoft.Crm.Workflow, Version={0}, Culture=neutral, PublicKeyToken=31bf3856ad364e35\" DisplayName=\"EvaluateExpression\">", ver));
+                sb.AppendLine("            <mxswa:ActivityReference.Arguments>");
+                sb.AppendLine("              <InArgument x:TypeArguments=\"x:String\" x:Key=\"ExpressionOperator\">CreateCrmType</InArgument>");
+                sb.AppendLine("              <InArgument x:TypeArguments=\"s:Object[]\" x:Key=\"Parameters\">[New Object() { Microsoft.Xrm.Sdk.Workflow.WorkflowPropertyType.Boolean, \"True\" }]</InArgument>");
+                sb.AppendLine("              <InArgument x:TypeArguments=\"s:Type\" x:Key=\"TargetType\">");
+                sb.AppendLine("                <mxswa:ReferenceLiteral x:TypeArguments=\"s:Type\" Value=\"x:Boolean\" />");
+                sb.AppendLine("              </InArgument>");
+                sb.AppendLine("              <OutArgument x:TypeArguments=\"x:Object\" x:Key=\"Result\">[ConditionBranchStep3_1]</OutArgument>");
+                sb.AppendLine("            </mxswa:ActivityReference.Arguments>");
+                sb.AppendLine("          </mxswa:ActivityReference>");
+                sb.AppendLine(string.Format("          <mxswa:ActivityReference AssemblyQualifiedName=\"Microsoft.Crm.Workflow.Activities.ConditionBranch, Microsoft.Crm.Workflow, Version={0}, Culture=neutral, PublicKeyToken=31bf3856ad364e35\" DisplayName=\"ConditionBranchStep3\">", ver));
+                sb.AppendLine("            <mxswa:ActivityReference.Arguments>");
+                sb.AppendLine("              <InArgument x:TypeArguments=\"x:Boolean\" x:Key=\"Condition\">[True]</InArgument>");
+                sb.AppendLine("            </mxswa:ActivityReference.Arguments>");
+                sb.AppendLine("            <mxswa:ActivityReference.Properties>");
+                sb.AppendLine(string.Format("              <mxswa:ActivityReference x:Key=\"Then\" AssemblyQualifiedName=\"Microsoft.Crm.Workflow.Activities.Composite, Microsoft.Crm.Workflow, Version={0}, Culture=neutral, PublicKeyToken=31bf3856ad364e35\" DisplayName=\"ConditionBranchStep3\">", ver));
+                sb.AppendLine("                <mxswa:ActivityReference.Properties>");
+                sb.AppendLine("                  <sco:Collection x:TypeArguments=\"Variable\" x:Key=\"Variables\" />");
+                sb.AppendLine("                  <sco:Collection x:TypeArguments=\"Activity\" x:Key=\"Activities\">");
+                EmitXamlActionBranchActivities(sb, table, entityLogical, effectiveElseActions, ver, includeMcwcClientActivities, optionValueResolver, langLcid, ref stepCounter);
+                sb.AppendLine("                  </sco:Collection>");
+                sb.AppendLine("                </mxswa:ActivityReference.Properties>");
+                sb.AppendLine("              </mxswa:ActivityReference>");
+                sb.AppendLine("              <x:Null x:Key=\"Else\" />");
+                sb.AppendLine("              <x:String x:Key=\"Description\"></x:String>");
+                sb.AppendLine("            </mxswa:ActivityReference.Properties>");
+                sb.AppendLine("          </mxswa:ActivityReference>");
+            }
+
+            sb.AppendLine("        </sco:Collection>");
+            sb.AppendLine("        <x:Boolean x:Key=\"ContainsElseBranch\">False</x:Boolean>");
+            sb.AppendLine("      </mxswa:ActivityReference.Properties>");
+            sb.AppendLine("    </mxswa:ActivityReference>");
+            sb.AppendLine("  </mxswa:Workflow>");
+            sb.AppendLine("</Activity>");
+
+            return sb.ToString();
+        }
+
+        private static BusinessRuleActionContract CloneAndResolveActionTargets(TablePlan table, BusinessRuleActionContract act)
+        {
+            string aType = (act.ActionType ?? "").Trim().ToLowerInvariant();
+            bool isSectionOrTab = aType.Contains("section") || aType.Contains("tab");
+
+            var targets = new List<string>();
+            if (!string.IsNullOrWhiteSpace(act.Target))
+            {
+                string r = isSectionOrTab ? act.Target.Trim() : ResolveFieldLogicalName(table, act.Target);
+                if (!string.IsNullOrWhiteSpace(r)) targets.Add(r);
+            }
+            if (act.Targets != null)
+            {
+                foreach (var t in act.Targets)
+                {
+                    if (string.IsNullOrWhiteSpace(t)) continue;
+                    string r = isSectionOrTab ? t.Trim() : ResolveFieldLogicalName(table, t);
+                    if (!string.IsNullOrWhiteSpace(r) && !targets.Contains(r, StringComparer.OrdinalIgnoreCase))
+                        targets.Add(r);
+                }
+            }
+
+            return new BusinessRuleActionContract
+            {
+                ActionType = act.ActionType,
+                Target = targets.Count > 0 ? targets[0] : (act.Target ?? ""),
+                Targets = targets,
+                Value = act.Value,
+                Formula = act.Formula,
+                ClearValueWhenHidden = act.ClearValueWhenHidden,
+                NotificationLevel = act.NotificationLevel,
+                Options = act.Options != null ? new List<string>(act.Options) : new List<string>()
+            };
+        }
+
+        private static void EmitXamlActionBranchActivities(
+            StringBuilder sb,
+            TablePlan table,
+            string entityLogical,
+            List<BusinessRuleActionContract> actions,
+            string ver,
+            bool includeMcwcClientActivities,
+            Func<string, string, string> optionValueResolver,
+            int languageCode,
+            ref int stepCounter)
+        {
+            int emittedCount = 0;
+
+            if (includeMcwcClientActivities && actions != null)
+            {
+                foreach (var act in actions)
+                {
+                    if (act == null || string.IsNullOrWhiteSpace(act.ActionType)) continue;
+                    string type = act.ActionType.Trim().ToLowerInvariant();
+
+                    var targets = new List<string>();
+                    if (!string.IsNullOrWhiteSpace(act.Target)) targets.Add(act.Target.Trim());
+                    if (act.Targets != null)
+                    {
+                        foreach (var t in act.Targets)
+                        {
+                            if (!string.IsNullOrWhiteSpace(t) && !targets.Contains(t.Trim(), StringComparer.OrdinalIgnoreCase))
+                                targets.Add(t.Trim());
+                        }
+                    }
+
+                    foreach (var fld in targets)
+                    {
+                        if (string.IsNullOrWhiteSpace(fld)) continue;
+                        int stepId = stepCounter++;
+
+                        if (type == "show_field" || type == "show" || type == "hide_field" || type == "hide")
+                        {
+                            bool vis = type.StartsWith("show");
+                            sb.AppendLine(string.Format("                    <Sequence DisplayName=\"SetVisibilityStep{0}\">", stepId));
+                            sb.AppendLine(string.Format("                      <mcwc:SetVisibility ControlId=\"{0}\" ControlType=\"standard\" Entity=\"[InputEntities(&quot;primaryEntity&quot;)]\" EntityName=\"{1}\" IsVisible=\"{2}\" />",
+                                EscapeXmlAttr(fld), EscapeXmlAttr(entityLogical), vis ? "True" : "False"));
+                            sb.AppendLine("                    </Sequence>");
+                            emittedCount++;
+                        }
+                        else if (type == "lock_field" || type == "lock" || type == "disable_field" ||
+                                 type == "unlock_field" || type == "unlock" || type == "enable_field")
+                        {
+                            bool isReadOnly = type == "lock_field" || type == "lock" || type == "disable_field";
+                            sb.AppendLine(string.Format("                    <Sequence DisplayName=\"SetDisplayModeStep{0}\">", stepId));
+                            sb.AppendLine(string.Format("                      <mcwc:SetDisplayMode ControlId=\"{0}\" ControlType=\"standard\" Entity=\"[InputEntities(&quot;primaryEntity&quot;)]\" EntityName=\"{1}\" IsReadOnly=\"{2}\" />",
+                                EscapeXmlAttr(fld), EscapeXmlAttr(entityLogical), isReadOnly ? "True" : "False"));
+                            sb.AppendLine("                    </Sequence>");
+                            emittedCount++;
+                        }
+                        else if (type == "set_required" || type == "require_field" || type == "required" ||
+                                 type == "set_optional" || type == "optional" || type == "set_recommended")
+                        {
+                            string reqLvl = (type == "set_optional" || type == "optional") ? "None" : "Required";
+                            var attr = FindAttribute(table, fld);
+                            string dispName = (attr != null && !string.IsNullOrWhiteSpace(attr.DisplayName)) ? attr.DisplayName : fld;
+                            sb.AppendLine(string.Format("                    <Sequence DisplayName=\"SetFieldRequiredLevelStep{0}\">", stepId));
+                            sb.AppendLine(string.Format("                      <Assign x:TypeArguments=\"mxs:Entity\" To=\"[CreatedEntities(&quot;primaryEntity#Temp&quot;)]\" Value=\"[New Entity(&quot;{0}&quot;)]\" />", EscapeXmlAttr(entityLogical)));
+                            sb.AppendLine("                      <Assign x:TypeArguments=\"s:Guid\" To=\"[CreatedEntities(&quot;primaryEntity#Temp&quot;).Id]\" Value=\"[InputEntities(&quot;primaryEntity&quot;).Id]\" />");
+                            sb.AppendLine(string.Format("                      <mcwc:SetFieldRequiredLevel ControlId=\"{0}\" ControlType=\"standard\" DisplayName=\"{1}\" Entity=\"[InputEntities(&quot;primaryEntity&quot;)]\" EntityName=\"{2}\" RequiredLevel=\"{3}\" />",
+                                EscapeXmlAttr(fld), EscapeXmlAttr(dispName), EscapeXmlAttr(entityLogical), reqLvl));
+                            sb.AppendLine("                    </Sequence>");
+                            emittedCount++;
+                        }
+                        else if (type == "set_field_value" || type == "set_value")
+                        {
+                            string crmPropType, resolvedLiteral, crmTypeTag, dotNetType;
+                            ResolveCrmWorkflowPropertyType(table, fld, act.Value ?? "", "Equal", optionValueResolver, out crmPropType, out resolvedLiteral, out crmTypeTag, out dotNetType);
+                            bool isOpt = crmPropType.EndsWith("OptionSetValue", StringComparison.Ordinal);
+                            string valParamsExpr = isOpt
+                                ? string.Format("[New Object() {{ {0}, \"{1}\", \"{2}\" }}]", crmPropType, EscapeXmlAttr(resolvedLiteral), crmTypeTag)
+                                : string.Format("[New Object() {{ {0}, \"{1}\" }}]", crmPropType, EscapeXmlAttr(resolvedLiteral));
+
+                            sb.AppendLine(string.Format("                    <Sequence DisplayName=\"SetAttributeValueStep{0}\">", stepId));
+                            sb.AppendLine("                      <Sequence.Variables>");
+                            sb.AppendLine(string.Format("                        <Variable x:TypeArguments=\"x:Object\" Name=\"SetAttributeValueStep{0}_1\" />", stepId));
+                            sb.AppendLine("                      </Sequence.Variables>");
+                            sb.AppendLine(string.Format("                      <Assign x:TypeArguments=\"mxs:Entity\" To=\"[CreatedEntities(&quot;primaryEntity#Temp&quot;)]\" Value=\"[New Entity(&quot;{0}&quot;)]\" />", EscapeXmlAttr(entityLogical)));
+                            sb.AppendLine("                      <Assign x:TypeArguments=\"s:Guid\" To=\"[CreatedEntities(&quot;primaryEntity#Temp&quot;).Id]\" Value=\"[InputEntities(&quot;primaryEntity&quot;).Id]\" />");
+                            sb.AppendLine(string.Format("                      <mxswa:ActivityReference AssemblyQualifiedName=\"Microsoft.Crm.Workflow.Activities.EvaluateExpression, Microsoft.Crm.Workflow, Version={0}, Culture=neutral, PublicKeyToken=31bf3856ad364e35\" DisplayName=\"EvaluateExpression\">", ver));
+                            sb.AppendLine("                        <mxswa:ActivityReference.Arguments>");
+                            sb.AppendLine("                          <InArgument x:TypeArguments=\"x:String\" x:Key=\"ExpressionOperator\">CreateCrmType</InArgument>");
+                            sb.AppendLine(string.Format("                          <InArgument x:TypeArguments=\"s:Object[]\" x:Key=\"Parameters\">{0}</InArgument>", valParamsExpr));
+                            sb.AppendLine("                          <InArgument x:TypeArguments=\"s:Type\" x:Key=\"TargetType\">");
+                            sb.AppendLine(string.Format("                            <mxswa:ReferenceLiteral x:TypeArguments=\"s:Type\" Value=\"{0}\" />", dotNetType));
+                            sb.AppendLine("                          </InArgument>");
+                            sb.AppendLine(string.Format("                          <OutArgument x:TypeArguments=\"x:Object\" x:Key=\"Result\">[SetAttributeValueStep{0}_1]</OutArgument>", stepId));
+                            sb.AppendLine("                        </mxswa:ActivityReference.Arguments>");
+                            sb.AppendLine("                      </mxswa:ActivityReference>");
+                            sb.AppendLine(string.Format("                      <mxswa:SetEntityProperty Attribute=\"{0}\" Entity=\"[CreatedEntities(&quot;primaryEntity#Temp&quot;)]\" EntityName=\"{1}\" Value=\"[SetAttributeValueStep{2}_1]\">",
+                                EscapeXmlAttr(fld), EscapeXmlAttr(entityLogical), stepId));
+                            sb.AppendLine("                        <mxswa:SetEntityProperty.TargetType>");
+                            sb.AppendLine("                          <InArgument x:TypeArguments=\"s:Type\">");
+                            sb.AppendLine(string.Format("                            <mxswa:ReferenceLiteral x:TypeArguments=\"s:Type\" Value=\"{0}\" />", dotNetType));
+                            sb.AppendLine("                          </InArgument>");
+                            sb.AppendLine("                        </mxswa:SetEntityProperty.TargetType>");
+                            sb.AppendLine("                      </mxswa:SetEntityProperty>");
+                            sb.AppendLine(string.Format("                      <mcwc:SetAttributeValue DisplayName=\"SetAttributeValueStep{0}\" Entity=\"[CreatedEntities(&quot;primaryEntity#Temp&quot;)]\" EntityName=\"{1}\" />",
+                                stepId, EscapeXmlAttr(entityLogical)));
+                            sb.AppendLine("                      <Assign x:TypeArguments=\"mxs:Entity\" To=\"[InputEntities(&quot;primaryEntity&quot;)]\" Value=\"[CreatedEntities(&quot;primaryEntity#Temp&quot;)]\" />");
+                            sb.AppendLine("                    </Sequence>");
+                            emittedCount++;
+                        }
+                        else if (type == "show_error" || type == "set_notification")
+                        {
+                            string msg = !string.IsNullOrWhiteSpace(act.Value) ? act.Value : "Validation error";
+                            sb.AppendLine(string.Format("                    <Sequence DisplayName=\"SetMessageStep{0}\">", stepId));
+                            sb.AppendLine(string.Format("                      <mcwc:SetMessage ControlId=\"{0}\" Entity=\"[InputEntities(&quot;primaryEntity&quot;)]\" EntityName=\"{1}\" Level=\"[Nothing]\">",
+                                EscapeXmlAttr(fld), EscapeXmlAttr(entityLogical)));
+                            sb.AppendLine("                        <mcwc:SetMessage.StepLabels>");
+                            sb.AppendLine(string.Format("                          <mcwo:StepLabel Description=\"{0}\" LabelId=\"{1}\" LanguageCode=\"{2}\" />",
+                                EscapeXmlAttr(msg), Guid.NewGuid().ToString(), languageCode > 0 ? languageCode : 1033));
+                            sb.AppendLine("                        </mcwc:SetMessage.StepLabels>");
+                            sb.AppendLine("                      </mcwc:SetMessage>");
+                            sb.AppendLine("                    </Sequence>");
+                            emittedCount++;
+                        }
+                    }
+                }
+            }
+
+            if (emittedCount == 0)
+            {
+                int fallbackId = stepCounter++;
+                sb.AppendLine(string.Format("                    <Sequence DisplayName=\"SetVisibilityStep{0}\">", fallbackId));
+                sb.AppendLine(string.Format("                      <Assign x:TypeArguments=\"mxs:Entity\" To=\"[CreatedEntities(&quot;primaryEntity#Temp&quot;)]\" Value=\"[New Entity(&quot;{0}&quot;)]\" />", EscapeXmlAttr(entityLogical)));
+                sb.AppendLine("                      <Assign x:TypeArguments=\"s:Guid\" To=\"[CreatedEntities(&quot;primaryEntity#Temp&quot;).Id]\" Value=\"[InputEntities(&quot;primaryEntity&quot;).Id]\" />");
+                sb.AppendLine("                    </Sequence>");
+            }
+        }
+
+        private static string MapOperatorToXamlConditionOperator(string rawOp)
+        {
+            if (string.IsNullOrWhiteSpace(rawOp)) return "Equal";
+            string s = rawOp.Trim().ToLowerInvariant().Replace("_", "-");
+            if (s == "eq" || s == "equals" || s == "==" || s == "=" || s == "in") return "Equal";
+            if (s == "ne" || s == "not-equals" || s == "!=" || s == "<>" || s == "not-in") return "NotEqual";
+            if (s == "gt" || s == "greater-than" || s == ">") return "GreaterThan";
+            if (s == "ge" || s == "greater-or-equal" || s == "greater-than-or-equal" || s == ">=") return "GreaterEqual";
+            if (s == "lt" || s == "less-than" || s == "<") return "LessThan";
+            if (s == "le" || s == "less-or-equal" || s == "less-than-or-equal" || s == "<=") return "LessEqual";
+            if (s == "null" || s == "is-null" || s == "empty") return "Null";
+            if (s == "not-null" || s == "is-not-null" || s == "not-empty" || s == "filled") return "NotNull";
+            if (s == "contains" || s == "like") return "Contains";
+            if (s == "not-contains" || s == "not-like") return "DoesNotContain";
+            if (s == "begins-with" || s == "startswith") return "BeginsWith";
+            if (s == "ends-with" || s == "endswith") return "EndsWith";
+            return "Equal";
+        }
+
+        private static void ResolveCrmWorkflowPropertyType(
+            TablePlan table,
+            string fieldLogical,
+            string rawVal,
+            string xamlOperator,
+            Func<string, string, string> optionValueResolver,
+            out string crmPropType,
+            out string resolvedLiteral,
+            out string crmTypeTag,
+            out string dotNetType)
+        {
+            AttributePlan attr = FindAttribute(table, fieldLogical);
+            string dt = (attr != null && !string.IsNullOrWhiteSpace(attr.DataType))
+                ? attr.DataType.Trim().ToLowerInvariant()
+                : "";
+            string cleanVal = (rawVal ?? "").Trim();
+
+            if (dt == "wholenumber" || dt == "integer" || dt == "int")
+            {
+                crmPropType = "Microsoft.Xrm.Sdk.Workflow.WorkflowPropertyType.Integer";
+                crmTypeTag = "Number";
+                dotNetType = "x:Int32";
+                int iv;
+                resolvedLiteral = int.TryParse(cleanVal, NumberStyles.Any, CultureInfo.InvariantCulture, out iv)
+                    ? iv.ToString(CultureInfo.InvariantCulture)
+                    : "0";
+                return;
+            }
+            if (dt == "decimal")
+            {
+                crmPropType = "Microsoft.Xrm.Sdk.Workflow.WorkflowPropertyType.Decimal";
+                crmTypeTag = "Number";
+                dotNetType = "x:Decimal";
+                decimal dv;
+                resolvedLiteral = decimal.TryParse(cleanVal, NumberStyles.Any, CultureInfo.InvariantCulture, out dv)
+                    ? dv.ToString(CultureInfo.InvariantCulture)
+                    : "0";
+                return;
+            }
+            if (dt == "float" || dt == "double")
+            {
+                crmPropType = "Microsoft.Xrm.Sdk.Workflow.WorkflowPropertyType.Float";
+                crmTypeTag = "Number";
+                dotNetType = "x:Double";
+                double fv;
+                resolvedLiteral = double.TryParse(cleanVal, NumberStyles.Any, CultureInfo.InvariantCulture, out fv)
+                    ? fv.ToString(CultureInfo.InvariantCulture)
+                    : "0";
+                return;
+            }
+            if (dt == "money" || dt == "currency")
+            {
+                crmPropType = "Microsoft.Xrm.Sdk.Workflow.WorkflowPropertyType.Money";
+                crmTypeTag = "Money";
+                dotNetType = "mxs:Money";
+                decimal mv;
+                resolvedLiteral = decimal.TryParse(cleanVal, NumberStyles.Any, CultureInfo.InvariantCulture, out mv)
+                    ? mv.ToString(CultureInfo.InvariantCulture)
+                    : "0";
+                return;
+            }
+            if (dt == "choice" || dt == "optionset" || dt == "picklist")
+            {
+                crmPropType = "Microsoft.Xrm.Sdk.Workflow.WorkflowPropertyType.OptionSetValue";
+                crmTypeTag = "Picklist";
+                dotNetType = "mxs:OptionSetValue";
+                string optVal = ResolveFilterValueForColumn(table, fieldLogical, cleanVal, optionValueResolver);
+                int ov;
+                resolvedLiteral = int.TryParse(optVal, NumberStyles.Any, CultureInfo.InvariantCulture, out ov)
+                    ? ov.ToString(CultureInfo.InvariantCulture)
+                    : "100000000";
+                return;
+            }
+            if (dt == "boolean" || dt == "twooptions" || dt == "bit")
+            {
+                crmPropType = "Microsoft.Xrm.Sdk.Workflow.WorkflowPropertyType.Boolean";
+                crmTypeTag = "Bit";
+                dotNetType = "x:Boolean";
+                string low = cleanVal.ToLowerInvariant();
+                resolvedLiteral = (low == "true" || low == "1" || low == "oui" || low == "yes") ? "1" : "0";
+                return;
+            }
+            if (dt == "datetime" || dt == "date")
+            {
+                crmPropType = "Microsoft.Xrm.Sdk.Workflow.WorkflowPropertyType.DateTime";
+                crmTypeTag = "DateTime";
+                dotNetType = "s:DateTime";
+                resolvedLiteral = NormalizeDateValue(cleanVal);
+                return;
+            }
+
+            // If attribute metadata wasn't found or is generic, infer numeric type when operator is numeric and value parses as number
+            int inferredInt;
+            if (string.IsNullOrEmpty(dt) &&
+                (xamlOperator == "GreaterEqual" || xamlOperator == "GreaterThan" || xamlOperator == "LessEqual" || xamlOperator == "LessThan") &&
+                int.TryParse(cleanVal, NumberStyles.Integer, CultureInfo.InvariantCulture, out inferredInt))
+            {
+                crmPropType = "Microsoft.Xrm.Sdk.Workflow.WorkflowPropertyType.Integer";
+                crmTypeTag = "Number";
+                dotNetType = "x:Int32";
+                resolvedLiteral = inferredInt.ToString(CultureInfo.InvariantCulture);
+                return;
+            }
+
+            crmPropType = "Microsoft.Xrm.Sdk.Workflow.WorkflowPropertyType.String";
+            crmTypeTag = "String";
+            dotNetType = "x:String";
+            resolvedLiteral = cleanVal;
+        }
+
+        private static string EscapeXmlAttr(string val)
+        {
+            if (string.IsNullOrEmpty(val)) return string.Empty;
+            return System.Security.SecurityElement.Escape(val) ?? string.Empty;
+        }
+
+        /// <summary>
+        /// Reconstructs an AtomicOperationContract from a BusinessRulePlan (via RawMetaJson or RawXaml)
+        /// so Delta Deployment can re-synthesize or re-deploy native Dataverse Business Rules cleanly.
+        /// </summary>
+        public static AtomicOperationContract BuildContractFromBusinessRulePlan(TablePlan table, BusinessRulePlan brPlan)
+        {
+            var contract = new AtomicOperationContract
+            {
+                Op = "upsert_business_rule",
+                RuleId = brPlan != null ? brPlan.RuleId : string.Empty,
+                RuleName = brPlan != null ? brPlan.Name : string.Empty,
+                DisplayName = brPlan != null ? brPlan.Name : string.Empty,
+                Description = brPlan != null ? brPlan.Description : string.Empty,
+                LogicalGroup = brPlan != null && !string.IsNullOrWhiteSpace(brPlan.LogicalOperator) ? brPlan.LogicalOperator : "and"
+            };
+            if (brPlan == null) return contract;
+
+            if (!string.IsNullOrWhiteSpace(brPlan.RawMetaJson))
+            {
+                try
+                {
+                    var dict = JsonConvert.DeserializeObject<Dictionary<string, object>>(brPlan.RawMetaJson);
+                    if (dict != null)
+                    {
+                        if (dict.ContainsKey("ruleId") && dict["ruleId"] != null) contract.RuleId = Convert.ToString(dict["ruleId"]);
+                        if (dict.ContainsKey("name") && dict["name"] != null) contract.RuleName = Convert.ToString(dict["name"]);
+                        if (dict.ContainsKey("logicalOperator") && dict["logicalOperator"] != null) contract.LogicalGroup = Convert.ToString(dict["logicalOperator"]);
+                        if (dict.ContainsKey("ruleConditions") && dict["ruleConditions"] != null)
+                        {
+                            var conds = JsonConvert.DeserializeObject<List<BusinessRuleConditionContract>>(dict["ruleConditions"].ToString());
+                            if (conds != null) contract.RuleConditions = conds;
+                        }
+                        if (dict.ContainsKey("thenActions") && dict["thenActions"] != null)
+                        {
+                            var thens = JsonConvert.DeserializeObject<List<BusinessRuleActionContract>>(dict["thenActions"].ToString());
+                            if (thens != null) contract.ThenActions = thens;
+                        }
+                        if (dict.ContainsKey("elseActions") && dict["elseActions"] != null)
+                        {
+                            var elses = JsonConvert.DeserializeObject<List<BusinessRuleActionContract>>(dict["elseActions"].ToString());
+                            if (elses != null) contract.ElseActions = elses;
+                        }
+                        if (contract.RuleConditions.Count > 0 || contract.ThenActions.Count > 0)
+                            return contract;
+                    }
+                }
+                catch { }
+            }
+
+            if (!string.IsNullOrWhiteSpace(brPlan.RawXaml))
+            {
+                try
+                {
+                    XDocument xdoc = XDocument.Parse(brPlan.RawXaml);
+                    var attrFields = xdoc.Descendants()
+                        .Where(e => e.Name.LocalName == "GetEntityProperty")
+                        .Select(gp => (string)gp.Attribute("Attribute"))
+                        .Where(a => !string.IsNullOrWhiteSpace(a))
+                        .ToList();
+
+                    var evalConds = xdoc.Descendants()
+                        .Where(e => e.Name.LocalName == "ActivityReference" &&
+                                    ((string)e.Attribute("DisplayName") == "EvaluateCondition" ||
+                                     ((string)e.Attribute("AssemblyQualifiedName") ?? "").Contains("EvaluateCondition")))
+                        .ToList();
+
+                    var evalExprs = xdoc.Descendants()
+                        .Where(e => e.Name.LocalName == "ActivityReference" &&
+                                    ((string)e.Attribute("DisplayName") == "EvaluateExpression" ||
+                                     ((string)e.Attribute("AssemblyQualifiedName") ?? "").Contains("EvaluateExpression")))
+                        .ToList();
+
+                    for (int i = 0; i < evalConds.Count; i++)
+                    {
+                        string condOp = evalConds[i].Descendants()
+                            .Where(a => a.Name.LocalName == "InArgument" && (string)a.Attribute(XName.Get("Key", "http://schemas.microsoft.com/winfx/2006/xaml")) == "ConditionOperator")
+                            .Select(a => a.Value.Trim())
+                            .FirstOrDefault() ?? "Equal";
+
+                        string fieldName = i < attrFields.Count ? attrFields[i] : (attrFields.FirstOrDefault() ?? "");
+                        string literalVal = "";
+                        if (i < evalExprs.Count)
+                        {
+                            string paramExpr = evalExprs[i].Descendants()
+                                .Where(a => a.Name.LocalName == "InArgument")
+                                .Select(a => a.Value)
+                                .FirstOrDefault(v => v != null && v.Contains("WorkflowPropertyType")) ?? "";
+                            Match qm = Regex.Match(paramExpr, "\"([^\"]*)\"");
+                            if (qm.Success) literalVal = qm.Groups[1].Value;
+                        }
+
+                        if (!string.IsNullOrWhiteSpace(fieldName))
+                        {
+                            string shortOp = "eq";
+                            if (condOp == "GreaterEqual") shortOp = "ge";
+                            else if (condOp == "GreaterThan") shortOp = "gt";
+                            else if (condOp == "LessEqual") shortOp = "le";
+                            else if (condOp == "LessThan") shortOp = "lt";
+                            else if (condOp == "NotEqual") shortOp = "ne";
+                            else if (condOp == "Null") shortOp = "null";
+                            else if (condOp == "NotNull") shortOp = "not-null";
+                            else if (condOp == "Contains") shortOp = "contains";
+                            else if (condOp == "BeginsWith") shortOp = "begins-with";
+
+                            contract.RuleConditions.Add(new BusinessRuleConditionContract
+                            {
+                                Field = fieldName,
+                                Operator = shortOp,
+                                Value = literalVal,
+                                Values = !string.IsNullOrEmpty(literalVal) ? new List<string> { literalVal } : new List<string>()
+                            });
+                        }
+                    }
+
+                    var branches = xdoc.Descendants()
+                        .Where(e => e.Name.LocalName == "ActivityReference" &&
+                                    (((string)e.Attribute("AssemblyQualifiedName") ?? "").Contains("ConditionBranch")))
+                        .ToList();
+
+                    for (int bIdx = 0; bIdx < branches.Count; bIdx++)
+                    {
+                        var targetList = (bIdx == 0) ? contract.ThenActions : contract.ElseActions;
+                        foreach (var child in branches[bIdx].Descendants())
+                        {
+                            string local = child.Name.LocalName;
+                            string cid = (string)child.Attribute("ControlId") ?? "";
+                            if (string.IsNullOrWhiteSpace(cid)) continue;
+
+                            if (local == "SetVisibility")
+                            {
+                                bool isVis = string.Equals((string)child.Attribute("IsVisible"), "True", StringComparison.OrdinalIgnoreCase);
+                                targetList.Add(new BusinessRuleActionContract { ActionType = isVis ? "show_field" : "hide_field", Target = cid });
+                            }
+                            else if (local == "SetDisplayMode")
+                            {
+                                bool ro = string.Equals((string)child.Attribute("IsReadOnly"), "True", StringComparison.OrdinalIgnoreCase);
+                                targetList.Add(new BusinessRuleActionContract { ActionType = ro ? "lock_field" : "unlock_field", Target = cid });
+                            }
+                            else if (local == "SetFieldRequiredLevel")
+                            {
+                                string req = (string)child.Attribute("RequiredLevel") ?? "Required";
+                                targetList.Add(new BusinessRuleActionContract
+                                {
+                                    ActionType = string.Equals(req, "Required", StringComparison.OrdinalIgnoreCase) ? "set_required" : "set_optional",
+                                    Target = cid
+                                });
+                            }
+                            else if (local == "SetMessage")
+                            {
+                                string msg = (string)child.Attribute("ErrorMessage") ?? "";
+                                targetList.Add(new BusinessRuleActionContract { ActionType = "show_error", Target = cid, Value = msg });
+                            }
+                        }
+                    }
+                }
+                catch { }
+            }
+
+            return contract;
+        }
+
+        /// <summary>
+        /// Parses a live Dataverse workflow (category = 2 Business Rule or category = 4 BPF) entity
+        /// into a structured BusinessRulePlan by inspecting both @BR_META in description and the WF4 XAML body.
+        /// </summary>
+        public static BusinessRulePlan ParseBusinessRuleFromWorkflowEntity(
+            TablePlan table,
+            string wfName,
+            string wfDescription,
+            string wfXaml,
+            Guid wfId,
+            int category)
+        {
+            string name = !string.IsNullOrWhiteSpace(wfName) ? wfName.Trim() : "Business Rule";
+            string desc = wfDescription ?? string.Empty;
+            string ruleId = "wf_" + (wfId != Guid.Empty ? wfId.ToString("N").Substring(0, 8) : SanitizeIdentifier(name));
+
+            Match bracketIdMatch = Regex.Match(desc, @"\[((?:br|rule)_[a-zA-Z0-9_]+)\]\s*$");
+            if (bracketIdMatch.Success)
+            {
+                ruleId = bracketIdMatch.Groups[1].Value;
+            }
+
+            // 1. Check if description contains embedded @BR_META:{...}
+            Match metaMatch = Regex.Match(desc, @"@BR_META:(\{[^\r\n]+\})");
+            if (metaMatch.Success)
+            {
+                string json = metaMatch.Groups[1].Value;
+                try
+                {
+                    var dict = JsonConvert.DeserializeObject<Dictionary<string, object>>(json);
+                    if (dict != null)
+                    {
+                        string rId = dict.ContainsKey("ruleId") ? Convert.ToString(dict["ruleId"]) : ruleId;
+                        string lOp = dict.ContainsKey("logicalOperator") ? Convert.ToString(dict["logicalOperator"]) : "and";
+                        string cSum = dict.ContainsKey("conditionsSummary") ? Convert.ToString(dict["conditionsSummary"]) : "";
+                        string tSum = dict.ContainsKey("thenActionsSummary") ? Convert.ToString(dict["thenActionsSummary"]) : "";
+                        string eSum = dict.ContainsKey("elseActionsSummary") ? Convert.ToString(dict["elseActionsSummary"]) : "";
+                        var trigList = new List<string>();
+                        if (dict.ContainsKey("triggerFields") && dict["triggerFields"] is Newtonsoft.Json.Linq.JArray)
+                        {
+                            foreach (var tok in (Newtonsoft.Json.Linq.JArray)dict["triggerFields"])
+                            {
+                                string tf = tok.ToString();
+                                if (!string.IsNullOrWhiteSpace(tf)) trigList.Add(tf);
+                            }
+                        }
+
+                        return new BusinessRulePlan
+                        {
+                            RuleId = !string.IsNullOrWhiteSpace(rId) ? rId : ruleId,
+                            Name = name,
+                            LogicalOperator = lOp,
+                            TriggerFields = trigList,
+                            ConditionsSummary = cSum,
+                            ThenActionsSummary = tSum,
+                            ElseActionsSummary = eSum,
+                            Description = string.Format("WHEN {0} THEN [{1}]{2}",
+                                cSum, tSum, !string.IsNullOrWhiteSpace(eSum) ? (" ELSE [" + eSum + "]") : ""),
+                            RawMetaJson = json,
+                            RawXaml = wfXaml ?? string.Empty,
+                            IsNativeWorkflow = true,
+                            WorkflowId = wfId,
+                            Action = ComponentAction.Unchanged
+                        };
+                    }
+                }
+                catch { }
+            }
+
+            // 2. Parse native WF4 XAML directly (for Business Rules created in the Power Apps / Dynamics designer or deployed via XAML)
+            var triggerFields = new List<string>();
+            var condParts = new List<string>();
+            var thenParts = new List<string>();
+            var elseParts = new List<string>();
+
+            if (!string.IsNullOrWhiteSpace(wfXaml))
+            {
+                try
+                {
+                    XDocument xdoc = XDocument.Parse(wfXaml);
+
+                    // Extract trigger fields from GetEntityProperty
+                    var getProps = xdoc.Descendants().Where(e => e.Name.LocalName == "GetEntityProperty").ToList();
+                    foreach (var gp in getProps)
+                    {
+                        string attr = (string)gp.Attribute("Attribute");
+                        if (!string.IsNullOrWhiteSpace(attr) && !triggerFields.Contains(attr, StringComparer.OrdinalIgnoreCase))
+                        {
+                            triggerFields.Add(attr);
+                        }
+                    }
+
+                    // Extract condition operators and literal parameters
+                    var evalConds = xdoc.Descendants()
+                        .Where(e => e.Name.LocalName == "ActivityReference" &&
+                                    ((string)e.Attribute("DisplayName") == "EvaluateCondition" ||
+                                     ((string)e.Attribute("AssemblyQualifiedName") ?? "").Contains("EvaluateCondition")))
+                        .ToList();
+
+                    var evalExprs = xdoc.Descendants()
+                        .Where(e => e.Name.LocalName == "ActivityReference" &&
+                                    ((string)e.Attribute("DisplayName") == "EvaluateExpression" ||
+                                     ((string)e.Attribute("AssemblyQualifiedName") ?? "").Contains("EvaluateExpression")))
+                        .ToList();
+
+                    for (int i = 0; i < evalConds.Count; i++)
+                    {
+                        var ec = evalConds[i];
+                        string condOp = ec.Descendants()
+                            .Where(a => a.Name.LocalName == "InArgument" && (string)a.Attribute(XName.Get("Key", "http://schemas.microsoft.com/winfx/2006/xaml")) == "ConditionOperator")
+                            .Select(a => a.Value.Trim())
+                            .FirstOrDefault() ?? "Equal";
+
+                        string fieldName = i < triggerFields.Count ? triggerFields[i] : (triggerFields.FirstOrDefault() ?? "field");
+                        string literalVal = "";
+                        if (i < evalExprs.Count)
+                        {
+                            string paramExpr = evalExprs[i].Descendants()
+                                .Where(a => a.Name.LocalName == "InArgument")
+                                .Select(a => a.Value)
+                                .FirstOrDefault(v => v != null && v.Contains("WorkflowPropertyType")) ?? "";
+                            Match qm = Regex.Match(paramExpr, "\"([^\"]*)\"");
+                            if (qm.Success) literalVal = qm.Groups[1].Value;
+                        }
+
+                        condParts.Add(!string.IsNullOrEmpty(literalVal)
+                            ? string.Format("{0} {1} [{2}]", fieldName, condOp, literalVal)
+                            : string.Format("{0} {1}", fieldName, condOp));
+                    }
+
+                    // Extract client actions from ConditionBranchStep2 (Then) and ConditionBranchStep3 (Else)
+                    var branches = xdoc.Descendants()
+                        .Where(e => e.Name.LocalName == "ActivityReference" &&
+                                    (((string)e.Attribute("AssemblyQualifiedName") ?? "").Contains("ConditionBranch")))
+                        .ToList();
+
+                    for (int bIdx = 0; bIdx < branches.Count; bIdx++)
+                    {
+                        var targetList = (bIdx == 0) ? thenParts : elseParts;
+                        foreach (var child in branches[bIdx].Descendants())
+                        {
+                            string local = child.Name.LocalName;
+                            if (local == "SetVisibility")
+                            {
+                                string cid = (string)child.Attribute("ControlId") ?? "";
+                                bool isVis = string.Equals((string)child.Attribute("IsVisible"), "True", StringComparison.OrdinalIgnoreCase);
+                                targetList.Add(string.Format("{0}({1})", isVis ? "show_field" : "hide_field", cid));
+                            }
+                            else if (local == "SetDisplayMode")
+                            {
+                                string cid = (string)child.Attribute("ControlId") ?? "";
+                                bool ro = string.Equals((string)child.Attribute("IsReadOnly"), "True", StringComparison.OrdinalIgnoreCase);
+                                targetList.Add(string.Format("{0}({1})", ro ? "lock_field" : "unlock_field", cid));
+                            }
+                            else if (local == "SetFieldRequiredLevel")
+                            {
+                                string cid = (string)child.Attribute("ControlId") ?? "";
+                                string req = (string)child.Attribute("RequiredLevel") ?? "Required";
+                                targetList.Add(string.Format("{0}({1})", string.Equals(req, "Required", StringComparison.OrdinalIgnoreCase) ? "set_required" : "set_optional", cid));
+                            }
+                            else if (local == "SetAttributeValue")
+                            {
+                                string cid = (string)child.Attribute("ControlId") ?? "";
+                                if (string.IsNullOrWhiteSpace(cid) && child.Parent != null)
+                                {
+                                    var setProp = child.Parent.Descendants().FirstOrDefault(x => x.Name.LocalName == "SetEntityProperty");
+                                    if (setProp != null) cid = (string)setProp.Attribute("Attribute") ?? "";
+                                }
+                                targetList.Add(string.Format("set_field_value({0})", cid));
+                            }
+                            else if (local == "SetMessage")
+                            {
+                                string cid = (string)child.Attribute("ControlId") ?? "";
+                                string msg = (string)child.Attribute("ErrorMessage") ?? "";
+                                if (string.IsNullOrWhiteSpace(msg))
+                                {
+                                    var lbl = child.Descendants().FirstOrDefault(x => x.Name.LocalName == "StepLabel");
+                                    if (lbl != null) msg = (string)lbl.Attribute("Description") ?? "";
+                                }
+                                targetList.Add(string.Format("show_error({0} -> '{1}')", cid, msg));
+                            }
+                        }
+                    }
+                }
+                catch { }
+            }
+
+            string cSummary = condParts.Count > 0 ? string.Join(" AND ", condParts) : "Condition";
+            string tSummary = thenParts.Count > 0 ? string.Join("; ", thenParts) : "Action";
+            string eSummary = elseParts.Count > 0 ? string.Join("; ", elseParts) : "";
+
+            string cleanDesc = !string.IsNullOrWhiteSpace(desc)
+                ? desc
+                : (category == 4
+                    ? "Active Business Process Flow (BPF)"
+                    : string.Format("WHEN {0} THEN [{1}]{2}",
+                        cSummary, tSummary, !string.IsNullOrEmpty(eSummary) ? (" ELSE [" + eSummary + "]") : ""));
+
+            return new BusinessRulePlan
+            {
+                RuleId = ruleId,
+                Name = name,
+                Description = cleanDesc,
+                LogicalOperator = "and",
+                TriggerFields = triggerFields,
+                ConditionsSummary = cSummary,
+                ThenActionsSummary = tSummary,
+                ElseActionsSummary = eSummary,
+                RawXaml = wfXaml ?? string.Empty,
+                IsNativeWorkflow = true,
+                WorkflowId = wfId,
+                Action = ComponentAction.Unchanged
+            };
         }
     }
 }

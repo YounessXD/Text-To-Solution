@@ -736,7 +736,8 @@ window.{1}_onLoad = {1}_onLoad;
             SolutionPlan currentPlan,
             string userInstruction,
             PluginSettings settings,
-            Action<string> progressCallback = null)
+            Action<string> progressCallback = null,
+            IEnumerable<string> selectedScopes = null)
         {
             if (targetTable == null) throw new ArgumentNullException("targetTable");
             if (string.IsNullOrWhiteSpace(userInstruction)) throw new ArgumentException("userInstruction cannot be empty", "userInstruction");
@@ -785,7 +786,7 @@ window.{1}_onLoad = {1}_onLoad;
                 ? currentPlan.Solution.PublisherPrefix.Trim()
                 : (string.IsNullOrWhiteSpace(settings.DefaultPublisherPrefix) ? "ai" : settings.DefaultPublisherPrefix.Trim());
 
-            string prompt = ScopePromptBuilder.BuildMainFormPrompt(targetTable, relatedTables, prefix, userInstruction);
+            string prompt = ScopePromptBuilder.BuildMainFormPrompt(targetTable, relatedTables, prefix, userInstruction, selectedScopes);
 
             if (progressCallback != null)
             {

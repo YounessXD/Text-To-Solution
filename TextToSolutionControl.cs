@@ -31,6 +31,7 @@ namespace DataverseAI.TextToSolution
         private ToolStripButton _tsbLoadSolution;
         private ToolStripButton _tsbRefreshSolutions;
         private ToolStripButton _tsbDeploy;
+        private ToolStripButton _tsbHistory;
         private ToolStripButton _tsbCleanSolution;
         private ToolStripButton _tsbExportJson;
         private ToolStripButton _tsbImportJson;
@@ -83,6 +84,7 @@ namespace DataverseAI.TextToSolution
         private Label _lblScopeSummary;
         private TextBox _txtCopilotPrompt;
         private Button _btnApplyCopilot;
+        private Button _btnCopilotHistory;
         private Label _lblCopilotStatus;
 
         // Previews & Tree ContextMenu
@@ -141,6 +143,12 @@ namespace DataverseAI.TextToSolution
             };
 
             _tsbDeploy = new ToolStripButton("Deploy to Dataverse", null, (s, e) => StartDeployment()) { Enabled = false, ForeColor = Color.FromArgb(0, 120, 212), Font = new Font("Segoe UI", 9F, FontStyle.Bold) };
+            _tsbHistory = new ToolStripButton("🕒 Git History & Rollback", null, (s, e) => OpenVersionHistoryDialog())
+            {
+                ForeColor = Color.FromArgb(111, 66, 193),
+                Font = new Font("Segoe UI", 9F, FontStyle.Bold),
+                ToolTipText = "Open Git-style Version History, inspect Before/After XML & layout diffs, and rollback to any previous state"
+            };
             _tsbCleanSolution = new ToolStripButton("🗑️ Clean / Delete Solution Components", null, (s, e) => StartSolutionCleanup()) { ForeColor = Color.FromArgb(180, 0, 0), Font = new Font("Segoe UI", 9F, FontStyle.Bold), ToolTipText = "Wipe an unmanaged solution and its components from Dataverse" };
             _tsbExportJson = new ToolStripButton("Export Schema", null, TsbExportJson_Click) { Enabled = false };
             _tsbImportJson = new ToolStripButton("Import Schema", null, TsbImportJson_Click);
@@ -158,6 +166,7 @@ namespace DataverseAI.TextToSolution
                 _tsbRefreshSolutions,
                 new ToolStripSeparator(),
                 _tsbDeploy,
+                _tsbHistory,
                 _tsbCleanSolution,
                 new ToolStripSeparator(),
                 _tsbExportJson,
@@ -782,7 +791,8 @@ namespace DataverseAI.TextToSolution
                 CreateChipButton("📐 3-Col Layout", "Create a 3-column section and place fields side by side: "),
                 CreateChipButton("➕ Add Section", "Add a new section called "),
                 CreateChipButton("🔄 Move Field", "Move field to section "),
-                CreateChipButton("📊 Add Subgrid", "Add a subgrid for related table "),
+                CreateChipButton("⚡ Business Rule", "When field equals value, show/hide or lock field: "),
+                CreateChipButton("👁️ Filter View", "In the public view, add column at position 2 and filter where "),
                 CreateChipButton("❌ Remove Field", "Remove field from form: ")
             });
 
@@ -796,11 +806,25 @@ namespace DataverseAI.TextToSolution
                 ForeColor = Color.Gray
             };
 
+            _btnCopilotHistory = new Button
+            {
+                Text = "🕒 History / Undo",
+                Dock = DockStyle.Right,
+                Width = 135,
+                BackColor = Color.FromArgb(111, 66, 193),
+                ForeColor = Color.White,
+                Font = new Font("Segoe UI", 8.5F, FontStyle.Bold),
+                Cursor = Cursors.Hand
+            };
+            _btnCopilotHistory.Click += (s, e) => OpenVersionHistoryDialog();
+
+            var pnlBtnSpacer = new Panel { Dock = DockStyle.Right, Width = 6 };
+
             _btnApplyCopilot = new Button
             {
                 Text = "✨ Plan & Preview Changes",
                 Dock = DockStyle.Right,
-                Width = 230,
+                Width = 215,
                 BackColor = Color.FromArgb(0, 120, 212),
                 ForeColor = Color.White,
                 Font = new Font("Segoe UI", 9F, FontStyle.Bold),
@@ -809,6 +833,8 @@ namespace DataverseAI.TextToSolution
             _btnApplyCopilot.Click += BtnApplyCopilot_Click;
 
             pnlActionRow.Controls.Add(_lblCopilotStatus);
+            pnlActionRow.Controls.Add(_btnCopilotHistory);
+            pnlActionRow.Controls.Add(pnlBtnSpacer);
             pnlActionRow.Controls.Add(_btnApplyCopilot);
 
             pnlBottom.Controls.Add(pnlActionRow);
@@ -1061,14 +1087,35 @@ namespace DataverseAI.TextToSolution
 
                 if (_rtbJsPreview != null)
                 {
+                    var jsPreviewSb = new System.Text.StringBuilder();
+                    if (table.BusinessRules != null && table.BusinessRules.Count > 0)
+                    {
+                        jsPreviewSb.AppendLine("// ==========================================================================");
+                        jsPreviewSb.AppendLine(string.Format("// NATIVE DATAVERSE BUSINESS RULES (Règles métier — workflow category=2) [{0}]", table.BusinessRules.Count));
+                        jsPreviewSb.AppendLine("// ==========================================================================");
+                        foreach (var br in table.BusinessRules)
+                        {
+                            if (br == null) continue;
+                            string wfTag = br.WorkflowId.HasValue && br.WorkflowId.Value != Guid.Empty
+                                ? string.Format("Active Process ID: {0}", br.WorkflowId.Value)
+                                : "Native Dataverse Business Rule (PBL XAML)";
+                            jsPreviewSb.AppendLine(string.Format("// • {0} ({1}) — [{2}]", br.Name, br.RuleId, wfTag));
+                            if (!string.IsNullOrWhiteSpace(br.Description))
+                                jsPreviewSb.AppendLine(string.Format("//   Logic: {0}", br.Description));
+                        }
+                        jsPreviewSb.AppendLine();
+                    }
+
                     if (table.ClientScripts != null && table.ClientScripts.Count > 0 && !string.IsNullOrWhiteSpace(table.ClientScripts[0].JavaScriptCode))
                     {
-                        _rtbJsPreview.Text = table.ClientScripts[0].JavaScriptCode;
+                        jsPreviewSb.AppendLine(table.ClientScripts[0].JavaScriptCode);
                     }
-                    else
+                    else if (jsPreviewSb.Length == 0)
                     {
-                        _rtbJsPreview.Text = string.Format("// No custom script defined for table '{0}'.\n// Ask AI Copilot to generate or update scripts!", table.DisplayName);
+                        jsPreviewSb.AppendLine(string.Format("// No custom script or business rule defined for table '{0}'.\n// Ask AI Copilot to generate native Business Rules or Client Scripts!", table.DisplayName));
                     }
+
+                    _rtbJsPreview.Text = jsPreviewSb.ToString().TrimEnd();
                 }
 
                 if (_rtbFormPreview != null)
@@ -1330,6 +1377,15 @@ namespace DataverseAI.TextToSolution
                     }
                 }
 
+                // Collect selected UI scope checkboxes as explicit prompt guidance
+                var uiScopes = new List<string>();
+                if (_chkScopeMainForm != null && _chkScopeMainForm.Checked) uiScopes.Add("Main Form");
+                if (_chkScopeViews != null && _chkScopeViews.Checked) uiScopes.Add("Views");
+                if (_chkScopeOtherForms != null && _chkScopeOtherForms.Checked) uiScopes.Add("Other Forms");
+                if (_chkScopeMetadata != null && _chkScopeMetadata.Checked) uiScopes.Add("Metadata");
+                if (_chkScopeFormulas != null && _chkScopeFormulas.Checked) uiScopes.Add("Formulas");
+                if (_chkScopeJavaScript != null && _chkScopeJavaScript.Checked) uiScopes.Add("JavaScript");
+
                 // 2. Call AI service to generate desired state layout patch
                 _lblCopilotStatus.Text = string.Format("Querying {0} for declarative layout patch...", _settings.AiProvider);
                 var desiredResponse = await _aiService.PlanMainFormModificationAsync(
@@ -1341,7 +1397,8 @@ namespace DataverseAI.TextToSolution
                     {
                         if (this.InvokeRequired) this.Invoke(new Action(() => _lblCopilotStatus.Text = status));
                         else _lblCopilotStatus.Text = status;
-                    });
+                    },
+                    uiScopes);
 
                 // 3. Validate desired response strictly
                 var valResult = ModificationValidator.ValidateMainFormResponse(desiredResponse, targetTable, _currentPlan.Tables);
@@ -1384,15 +1441,38 @@ namespace DataverseAI.TextToSolution
                 {
                     if (previewDlg.ShowDialog(this) == DialogResult.OK)
                     {
+                        // Capture BEFORE state snapshot for Git-style Version History & Rollback
+                        string histPrefix = (_currentPlan != null && _currentPlan.Solution != null && !string.IsNullOrWhiteSpace(_currentPlan.Solution.PublisherPrefix))
+                            ? _currentPlan.Solution.PublisherPrefix : "dxc";
+                        string histSolName = (_currentPlan != null && _currentPlan.Solution != null && !string.IsNullOrWhiteSpace(_currentPlan.Solution.UniqueName))
+                            ? _currentPlan.Solution.UniqueName : "DefaultSolution";
+                        string beforePlanJson = SolutionHistoryService.SerializeSolutionPlan(_currentPlan);
+                        var beforeSnap = SolutionHistoryService.CaptureTableSnapshot(this.Service, targetTable, histPrefix);
+
                         // User confirmed the changes
                         if (this.Service != null)
                         {
                             _lblCopilotStatus.Text = "Deploying surgical live XML modifications to Dataverse...";
                             _lblCopilotStatus.ForeColor = Color.FromArgb(0, 120, 212);
 
+                            var deployWarnings = new List<string>();
+                            AppendLogEntry(new DeploymentLogEntry
+                            {
+                                Message = string.Format("Starting AI Copilot surgical deployment ({0} planned change(s)) for '{1}'...",
+                                    changeSet.Count, targetTable.DisplayName),
+                                Level = LogLevel.Info
+                            });
+
                             var deployer = new DataverseDeploymentService(
                                 this.Service,
-                                (msg, lvl) => AppendLogEntry(new DeploymentLogEntry { Message = msg, Level = lvl }),
+                                (msg, lvl) =>
+                                {
+                                    if (lvl == LogLevel.Warning || lvl == LogLevel.Error)
+                                    {
+                                        lock (deployWarnings) { deployWarnings.Add(msg); }
+                                    }
+                                    AppendLogEntry(new DeploymentLogEntry { Message = msg, Level = lvl });
+                                },
                                 (pct, status) => { }
                             );
 
@@ -1406,22 +1486,76 @@ namespace DataverseAI.TextToSolution
                                     else _lblCopilotStatus.Text = status;
                                 });
 
-                            _lblCopilotStatus.Text = string.Format("✅ Successfully deployed {0} change(s) to '{1}' in Dataverse!", changeSet.Count, targetTable.DisplayName);
-                            _lblCopilotStatus.ForeColor = Color.FromArgb(16, 124, 65);
-                            MessageBox.Show(string.Format("Surgical modifications ({0} changes) deployed and published successfully!", changeSet.Count), "Deployment Complete", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                            if (deployWarnings.Count > 0)
+                            {
+                                _lblCopilotStatus.Text = string.Format("⚠ Deployed {0} change(s) to '{1}' with {2} warning(s) — check Deployment Logs.",
+                                    changeSet.Count, targetTable.DisplayName, deployWarnings.Count);
+                                _lblCopilotStatus.ForeColor = Color.FromArgb(180, 90, 0);
+                                string warnSummary = string.Join("\n• ", deployWarnings.Take(5));
+                                MessageBox.Show(
+                                    string.Format("Surgical modifications ({0} changes) completed with {1} warning(s):\n\n• {2}",
+                                        changeSet.Count, deployWarnings.Count, warnSummary),
+                                    "Deployment Completed with Warnings",
+                                    MessageBoxButtons.OK,
+                                    MessageBoxIcon.Warning);
+                            }
+                            else
+                            {
+                                _lblCopilotStatus.Text = string.Format("✅ Successfully deployed {0} change(s) to '{1}' in Dataverse!", changeSet.Count, targetTable.DisplayName);
+                                _lblCopilotStatus.ForeColor = Color.FromArgb(16, 124, 65);
+                                MessageBox.Show(string.Format("Surgical modifications ({0} changes) deployed and published successfully!", changeSet.Count), "Deployment Complete", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                            }
+
+                            // Apply changes to in-memory layout read model for UI display, then mark synced with Dataverse
+                            ApplyMainFormResponseToInMemoryLayout(targetTable, desiredResponse);
+                            targetTable.Action = ComponentAction.Unchanged;
+                            if (targetTable.Attributes != null)
+                            {
+                                foreach (var a in targetTable.Attributes)
+                                    if (a.Action == ComponentAction.Update || a.Action == ComponentAction.Create)
+                                        a.Action = ComponentAction.Unchanged;
+                            }
+                            if (targetTable.BusinessRules != null)
+                            {
+                                foreach (var br in targetTable.BusinessRules)
+                                    if (br.Action != ComponentAction.Delete)
+                                        br.Action = ComponentAction.Unchanged;
+                            }
                         }
                         else
                         {
                             _lblCopilotStatus.Text = string.Format("✅ Applied {0} change(s) to in-memory plan!", changeSet.Count);
                             _lblCopilotStatus.ForeColor = Color.FromArgb(16, 124, 65);
+                            // Apply changes to in-memory layout read model for UI display
+                            ApplyMainFormResponseToInMemoryLayout(targetTable, desiredResponse);
                         }
 
-                        // Apply changes to in-memory layout read model for UI display
-                        ApplyMainFormResponseToInMemoryLayout(targetTable, desiredResponse);
+                        // Capture AFTER state snapshot & record commit in Git Version History
+                        string afterPlanJson = SolutionHistoryService.SerializeSolutionPlan(_currentPlan);
+                        var afterSnap = SolutionHistoryService.CaptureTableSnapshot(this.Service, targetTable, histPrefix);
+                        var commitBullets = changeSet.Changes != null
+                            ? changeSet.Changes.Select(c => c.Description).ToList()
+                            : new List<string>();
+                        string histSolDisplayName = (_currentPlan != null && _currentPlan.Solution != null && !string.IsNullOrWhiteSpace(_currentPlan.Solution.DisplayName))
+                            ? _currentPlan.Solution.DisplayName : histSolName;
+                        var recordedCommit = SolutionHistoryService.RecordCommit(
+                            histSolName,
+                            histSolDisplayName,
+                            targetTable.SchemaName,
+                            targetTable.DisplayName,
+                            "AI Copilot Patch",
+                            prompt,
+                            commitBullets,
+                            beforeSnap,
+                            afterSnap,
+                            beforePlanJson,
+                            afterPlanJson
+                        );
+
                         RenderSchemaPlan(_currentPlan);
 
-                        AppendChatMessage("AI Copilot", string.Format("Applied {0} planned change(s) to table '{1}' based on instruction:\n\"{2}\"",
-                            changeSet.Count, targetTable.DisplayName, prompt));
+                        AppendChatMessage("AI Copilot", string.Format("Applied {0} planned change(s) to table '{1}' [Commit #{2}] based on instruction:\n\"{3}\"\n(Click '🕒 Git History & Rollback' anytime to inspect Before/After diffs or undo this commit.)",
+                            changeSet.Count, targetTable.DisplayName, recordedCommit.CommitId, prompt));
                         _txtCopilotPrompt.Text = "";
                     }
                     else
@@ -1434,14 +1568,16 @@ namespace DataverseAI.TextToSolution
             catch (Exception ex)
             {
                 bool isNetworkOrEndpointError =
-                    ex is System.ServiceModel.EndpointNotFoundException ||
-                    ex is System.ServiceModel.CommunicationException ||
-                    ex is TimeoutException ||
-                    (ex.InnerException != null && (
-                        ex.InnerException is System.ServiceModel.EndpointNotFoundException ||
-                        ex.InnerException is System.ServiceModel.CommunicationException ||
-                        ex.InnerException is System.Net.WebException)) ||
-                    (ex.Message != null && ex.Message.IndexOf("no endpoint listening", StringComparison.OrdinalIgnoreCase) >= 0);
+                    !(ex is System.ServiceModel.FaultException) && (
+                        ex is System.ServiceModel.EndpointNotFoundException ||
+                        ex is System.ServiceModel.CommunicationException ||
+                        ex is TimeoutException ||
+                        (ex.InnerException != null && !(ex.InnerException is System.ServiceModel.FaultException) && (
+                            ex.InnerException is System.ServiceModel.EndpointNotFoundException ||
+                            ex.InnerException is System.ServiceModel.CommunicationException ||
+                            ex.InnerException is System.Net.WebException)) ||
+                        (ex.Message != null && ex.Message.IndexOf("no endpoint listening", StringComparison.OrdinalIgnoreCase) >= 0)
+                    );
 
                 if (isNetworkOrEndpointError)
                 {
@@ -1590,6 +1726,7 @@ namespace DataverseAI.TextToSolution
                     }
                     else if (act == "upsert_business_rule" || act == "create_business_rule" ||
                              act == "modify_business_rule" || act == "update_business_rule" ||
+                             act == "add_field_visibility_rule" ||
                              act == "add_field_lock_rule" || act == "add_field_requirement_rule" ||
                              act == "add_set_field_value_rule" || act == "add_calculated_field_rule" ||
                              act == "add_error_notification_rule")
@@ -1601,7 +1738,30 @@ namespace DataverseAI.TextToSolution
                         if (brPlan != null)
                         {
                             if (targetTable.BusinessRules == null) targetTable.BusinessRules = new List<BusinessRulePlan>();
-                            targetTable.BusinessRules.RemoveAll(r => string.Equals(r.RuleId, fnName, StringComparison.OrdinalIgnoreCase));
+                            var existingDeployed = targetTable.BusinessRules.FirstOrDefault(r =>
+                                (brPlan.WorkflowId.HasValue && r.WorkflowId.HasValue && r.WorkflowId.Value == brPlan.WorkflowId.Value) ||
+                                string.Equals(r.RuleId, fnName, StringComparison.OrdinalIgnoreCase) ||
+                                string.Equals(r.Name, brPlan.Name, StringComparison.OrdinalIgnoreCase) ||
+                                (!string.IsNullOrWhiteSpace(fnName) && !string.IsNullOrWhiteSpace(r.Description) &&
+                                 r.Description.IndexOf("[" + fnName + "]", StringComparison.OrdinalIgnoreCase) >= 0));
+                            if (existingDeployed != null)
+                            {
+                                brPlan.WorkflowId = existingDeployed.WorkflowId;
+                                brPlan.IsNativeWorkflow = existingDeployed.IsNativeWorkflow;
+                                if (!string.IsNullOrWhiteSpace(existingDeployed.RawXaml))
+                                    brPlan.RawXaml = existingDeployed.RawXaml;
+                            }
+                            else
+                            {
+                                brPlan.IsNativeWorkflow = !DataverseAtomicArsenal.RequiresClientJavaScriptFallback(targetTable, op);
+                            }
+                            brPlan.Action = ComponentAction.Update;
+                            targetTable.BusinessRules.RemoveAll(r =>
+                                (brPlan.WorkflowId.HasValue && r.WorkflowId.HasValue && r.WorkflowId.Value == brPlan.WorkflowId.Value) ||
+                                string.Equals(r.RuleId, fnName, StringComparison.OrdinalIgnoreCase) ||
+                                string.Equals(r.Name, brPlan.Name, StringComparison.OrdinalIgnoreCase) ||
+                                (!string.IsNullOrWhiteSpace(fnName) && !string.IsNullOrWhiteSpace(r.Description) &&
+                                 r.Description.IndexOf("[" + fnName + "]", StringComparison.OrdinalIgnoreCase) >= 0));
                             targetTable.BusinessRules.Add(brPlan);
                         }
                     }
@@ -1915,7 +2075,44 @@ namespace DataverseAI.TextToSolution
                         (pct, status) => worker.ReportProgress(pct, status)
                     );
 
-                    args.Result = loader.LoadSolution(solUniqueName);
+                    var loadedPlan = loader.LoadSolution(solUniqueName);
+                    if (loadedPlan != null && loadedPlan.Tables != null)
+                    {
+                        string pfx = (loadedPlan.Solution != null && !string.IsNullOrWhiteSpace(loadedPlan.Solution.PublisherPrefix))
+                            ? loadedPlan.Solution.PublisherPrefix : "dxc";
+                        string planJson = SolutionHistoryService.SerializeSolutionPlan(loadedPlan);
+                        var existingCommits = SolutionHistoryService.GetCommits(solUniqueName);
+
+                        foreach (var tbl in loadedPlan.Tables)
+                        {
+                            bool hasCommitForTable = existingCommits.Any(c => string.Equals(c.TargetTableLogicalName, tbl.SchemaName, StringComparison.OrdinalIgnoreCase));
+                            if (!hasCommitForTable)
+                            {
+                                var initialSnap = SolutionHistoryService.CaptureTableSnapshot(this.Service, tbl, pfx);
+                                string solDisp = (loadedPlan.Solution != null && !string.IsNullOrWhiteSpace(loadedPlan.Solution.DisplayName))
+                                    ? loadedPlan.Solution.DisplayName : solUniqueName;
+                                SolutionHistoryService.RecordCommit(
+                                    solUniqueName,
+                                    solDisp,
+                                    tbl.SchemaName,
+                                    tbl.DisplayName,
+                                    "Baseline Load",
+                                    string.Format("Initial baseline state captured on solution load for '{0}' ({1} attributes, {2} views, {3} rules)",
+                                        tbl.DisplayName,
+                                        tbl.Attributes != null ? tbl.Attributes.Count : 0,
+                                        initialSnap.Views != null ? initialSnap.Views.Count : 0,
+                                        tbl.BusinessRules != null ? tbl.BusinessRules.Count : 0),
+                                    new List<string> { "Captured initial Main Form XML, SavedQuery Views XML, WebResources & Business Rules from Dataverse." },
+                                    initialSnap,
+                                    initialSnap,
+                                    planJson,
+                                    planJson
+                                );
+                            }
+                        }
+                    }
+
+                    args.Result = loadedPlan;
                 },
                 ProgressChanged = (args) =>
                 {
@@ -2272,6 +2469,44 @@ namespace DataverseAI.TextToSolution
                     tableNode.Nodes.Add(scriptsNode);
                 }
 
+                // Business Rules (IF / THEN / ELSE)
+                if (table.BusinessRules != null && table.BusinessRules.Count > 0)
+                {
+                    var brGroupNode = new TreeNode(string.Format("⚡ Business Rules ({0})", table.BusinessRules.Count))
+                    {
+                        Checked = true,
+                        ForeColor = Color.FromArgb(111, 66, 193)
+                    };
+                    foreach (var br in table.BusinessRules)
+                    {
+                        string condStr = !string.IsNullOrWhiteSpace(br.ConditionsSummary) ? br.ConditionsSummary : "Always";
+                        var brNode = new TreeNode(string.Format("⚡ {0} [{1}] — IF ({2})", br.Name, br.RuleId, condStr))
+                        {
+                            Checked = true,
+                            ForeColor = Color.FromArgb(85, 45, 160),
+                            Tag = br
+                        };
+                        if (!string.IsNullOrWhiteSpace(br.ThenActionsSummary))
+                        {
+                            brNode.Nodes.Add(new TreeNode("✔ THEN: " + br.ThenActionsSummary)
+                            {
+                                Checked = true,
+                                ForeColor = Color.FromArgb(16, 124, 65)
+                            });
+                        }
+                        if (!string.IsNullOrWhiteSpace(br.ElseActionsSummary))
+                        {
+                            brNode.Nodes.Add(new TreeNode("✖ ELSE: " + br.ElseActionsSummary)
+                            {
+                                Checked = true,
+                                ForeColor = Color.FromArgb(180, 60, 0)
+                            });
+                        }
+                        brGroupNode.Nodes.Add(brNode);
+                    }
+                    tableNode.Nodes.Add(brGroupNode);
+                }
+
                 // List View Columns
                 if (table.ViewColumns != null && table.ViewColumns.Count > 0)
                 {
@@ -2401,11 +2636,26 @@ namespace DataverseAI.TextToSolution
                         (pct, status) => worker.ReportProgress(pct, status)
                     );
 
+                    string pfx = (_currentPlan != null && _currentPlan.Solution != null && !string.IsNullOrWhiteSpace(_currentPlan.Solution.PublisherPrefix))
+                        ? _currentPlan.Solution.PublisherPrefix : "dxc";
+                    string solName = (_currentPlan != null && _currentPlan.Solution != null && !string.IsNullOrWhiteSpace(_currentPlan.Solution.UniqueName))
+                        ? _currentPlan.Solution.UniqueName : "DefaultSolution";
+                    string beforePlanJson = SolutionHistoryService.SerializeSolutionPlan(_currentPlan);
+                    var beforeSnaps = new Dictionary<string, TableStateSnapshot>(StringComparer.OrdinalIgnoreCase);
+                    if (_currentPlan != null && _currentPlan.Tables != null)
+                    {
+                        foreach (var t in _currentPlan.Tables.Where(tb => tb.IsSelected))
+                        {
+                            beforeSnaps[t.SchemaName] = SolutionHistoryService.CaptureTableSnapshot(this.Service, t, pfx);
+                        }
+                    }
+
                     bool hasDeltaActions = _currentPlan != null && _currentPlan.Tables != null &&
                         _currentPlan.Tables.Any(t => t.Action == ComponentAction.Update || t.Action == ComponentAction.Delete ||
                             (t.Attributes != null && t.Attributes.Any(a => a.Action == ComponentAction.Update || a.Action == ComponentAction.Delete)) ||
                             (t.Relationships != null && t.Relationships.Any(r => r.Action == ComponentAction.Update || r.Action == ComponentAction.Delete)) ||
-                            (t.ClientScripts != null && t.ClientScripts.Any(s => s.Action == ComponentAction.Update || s.Action == ComponentAction.Delete)));
+                            (t.ClientScripts != null && t.ClientScripts.Any(s => s.Action == ComponentAction.Update || s.Action == ComponentAction.Delete)) ||
+                            (t.BusinessRules != null && t.BusinessRules.Any(b => b.Action != ComponentAction.Unchanged)));
 
                     if (hasDeltaActions || _isLiveSolutionLoaded)
                     {
@@ -2414,6 +2664,32 @@ namespace DataverseAI.TextToSolution
                     else
                     {
                         deployer.Deploy(_currentPlan);
+                    }
+
+                    string afterPlanJson = SolutionHistoryService.SerializeSolutionPlan(_currentPlan);
+                    string solDispName = (_currentPlan != null && _currentPlan.Solution != null && !string.IsNullOrWhiteSpace(_currentPlan.Solution.DisplayName))
+                        ? _currentPlan.Solution.DisplayName : solName;
+                    if (_currentPlan != null && _currentPlan.Tables != null)
+                    {
+                        foreach (var t in _currentPlan.Tables.Where(tb => tb.IsSelected))
+                        {
+                            TableStateSnapshot beforeSnap;
+                            beforeSnaps.TryGetValue(t.SchemaName, out beforeSnap);
+                            var afterSnap = SolutionHistoryService.CaptureTableSnapshot(this.Service, t, pfx);
+                            SolutionHistoryService.RecordCommit(
+                                solName,
+                                solDispName,
+                                t.SchemaName,
+                                t.DisplayName,
+                                hasDeltaActions || _isLiveSolutionLoaded ? "Delta Deployment" : "Full Solution Deployment",
+                                string.Format("Deployed '{0}' ({1}) to Dataverse", t.DisplayName, t.SchemaName),
+                                new List<string> { string.Format("Deployed table '{0}' form, views, attributes, and scripts to Dataverse.", t.DisplayName) },
+                                beforeSnap ?? afterSnap,
+                                afterSnap,
+                                beforePlanJson,
+                                afterPlanJson
+                            );
+                        }
                     }
                 },
                 ProgressChanged = (args) =>
@@ -2559,6 +2835,13 @@ namespace DataverseAI.TextToSolution
 
         private void AppendLogEntry(DeploymentLogEntry entry)
         {
+            if (entry == null || _rtbLogs == null || _rtbLogs.IsDisposed) return;
+            if (_rtbLogs.InvokeRequired)
+            {
+                try { _rtbLogs.BeginInvoke(new Action<DeploymentLogEntry>(AppendLogEntry), entry); }
+                catch { }
+                return;
+            }
             _rtbLogs.SelectionStart = _rtbLogs.TextLength;
             _rtbLogs.SelectionLength = 0;
 
@@ -2593,6 +2876,45 @@ namespace DataverseAI.TextToSolution
         private void TsbSettings_Click(object sender, EventArgs e)
         {
             OpenSettingsDialog();
+        }
+
+        private void OpenVersionHistoryDialog()
+        {
+            if (_currentPlan == null)
+            {
+                MessageBox.Show(
+                    "Please load an existing solution from Dataverse or generate a solution schema first so Version History knows which solution to inspect.",
+                    "No Solution Loaded",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Information);
+                return;
+            }
+
+            using (var dlg = new SolutionHistoryDialog(
+                this.Service,
+                _currentPlan,
+                _focusedTable,
+                (msg, lvl) => AppendLogEntry(new DeploymentLogEntry { Message = msg, Level = lvl })))
+            {
+                dlg.ShowDialog(this);
+                if (dlg.WasStateRestored)
+                {
+                    if (dlg.RestoredPlan != null)
+                    {
+                        _currentPlan = dlg.RestoredPlan;
+                    }
+                    if (_currentPlan != null)
+                    {
+                        RenderSchemaPlan(_currentPlan);
+                    }
+                    if (_lblCopilotStatus != null)
+                    {
+                        _lblCopilotStatus.Text = "⏪ Restored solution/table state from Git Version History!";
+                        _lblCopilotStatus.ForeColor = Color.FromArgb(16, 124, 65);
+                    }
+                    AppendChatMessage("Git Rollback Engine", "⏪ Successfully restored state from Version History and synchronized in-memory architecture & live Dataverse XML.");
+                }
+            }
         }
 
         private void OpenSettingsDialog()

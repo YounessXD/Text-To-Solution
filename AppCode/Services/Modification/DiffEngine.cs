@@ -951,7 +951,7 @@ namespace DataverseAI.TextToSolution.AppCode.Services.Modification
                     Metadata = op
                 });
             }
-            // --- DOMAIN 3: CLIENT JAVASCRIPT & BUSINESS RULES ---
+            // --- DOMAIN 3: NATIVE BUSINESS RULES (RÈGLES MÉTIER, workflow category=2) & CLIENT SCRIPTS ---
             else if (action == "upsert_business_rule" ||
                      action == "create_business_rule" ||
                      action == "modify_business_rule" ||
@@ -963,14 +963,16 @@ namespace DataverseAI.TextToSolution.AppCode.Services.Modification
                 DataverseAtomicArsenal.SynthesizeBusinessRuleJs(liveTable, op, out fnName, out trigFields, out brPlan);
 
                 bool isExistingRule = liveTable != null && liveTable.BusinessRules != null &&
-                    liveTable.BusinessRules.Any(r => string.Equals(r.RuleId, fnName, StringComparison.OrdinalIgnoreCase));
+                    liveTable.BusinessRules.Any(r =>
+                        string.Equals(r.RuleId, fnName, StringComparison.OrdinalIgnoreCase) ||
+                        (brPlan != null && string.Equals(r.Name, brPlan.Name, StringComparison.OrdinalIgnoreCase)));
 
                 changeSet.Changes.Add(new PlannedChange
                 {
                     Type = ChangeType.UpsertBusinessRule,
-                    Scope = ModificationScope.JavaScript,
-                    TargetElement = fnName,
-                    Description = string.Format("{0} Business Rule '{1}' ({2}): {3}",
+                    Scope = ModificationScope.BusinessRules,
+                    TargetElement = brPlan != null && !string.IsNullOrWhiteSpace(brPlan.Name) ? brPlan.Name : fnName,
+                    Description = string.Format("{0} Native Business Rule (Règle métier) '{1}' ({2}): {3}",
                         isExistingRule ? "Update/Modify" : "Create",
                         brPlan != null ? brPlan.Name : fnName,
                         fnName,
@@ -987,9 +989,9 @@ namespace DataverseAI.TextToSolution.AppCode.Services.Modification
                 changeSet.Changes.Add(new PlannedChange
                 {
                     Type = ChangeType.DeleteBusinessRule,
-                    Scope = ModificationScope.JavaScript,
+                    Scope = ModificationScope.BusinessRules,
                     TargetElement = rId,
-                    Description = string.Format("Delete Business Rule '{0}' and unbind all its form event handlers", rId),
+                    Description = string.Format("Delete Native Business Rule (Règle métier) '{0}'", rId),
                     IsDeletion = true,
                     Metadata = op
                 });
@@ -1001,10 +1003,10 @@ namespace DataverseAI.TextToSolution.AppCode.Services.Modification
                 changeSet.Changes.Add(new PlannedChange
                 {
                     Type = ChangeType.AddFieldLockRule,
-                    Scope = ModificationScope.JavaScript,
+                    Scope = ModificationScope.BusinessRules,
                     TargetElement = targetsDesc,
-                    Description = string.Format("Add conditional {0} rule on [{1}] when '{2}' in [{3}] (auto-reverses otherwise)",
-                        lockIt ? "Lock (Read-Only)" : "Unlock (Editable)",
+                    Description = string.Format("Add Native Business Rule ({0}) on [{1}] when '{2}' in [{3}] (auto-reverses otherwise)",
+                        lockIt ? "Lock / Read-Only" : "Unlock / Editable",
                         targetsDesc,
                         op.TriggerField,
                         string.Join(", ", op.TriggerValues ?? new List<string>())),
@@ -1019,9 +1021,9 @@ namespace DataverseAI.TextToSolution.AppCode.Services.Modification
                 changeSet.Changes.Add(new PlannedChange
                 {
                     Type = ChangeType.AddFieldRequirementRule,
-                    Scope = ModificationScope.JavaScript,
+                    Scope = ModificationScope.BusinessRules,
                     TargetElement = targetsDesc,
-                    Description = string.Format("Add conditional {0} rule on [{1}] when '{2}' in [{3}] (auto-reverses otherwise)",
+                    Description = string.Format("Add Native Business Rule ({0}) on [{1}] when '{2}' in [{3}] (auto-reverses otherwise)",
                         reqIt ? "Business Required" : "Optional",
                         targetsDesc,
                         op.TriggerField,
@@ -1035,9 +1037,9 @@ namespace DataverseAI.TextToSolution.AppCode.Services.Modification
                 changeSet.Changes.Add(new PlannedChange
                 {
                     Type = ChangeType.AddSetFieldValueRule,
-                    Scope = ModificationScope.JavaScript,
+                    Scope = ModificationScope.BusinessRules,
                     TargetElement = resolvedAttr,
-                    Description = string.Format("Add conditional Set Value rule on '{0}' -> '{1}' when '{2}' in [{3}]",
+                    Description = string.Format("Add Native Business Rule (Set Value) on '{0}' -> '{1}' when '{2}' in [{3}]",
                         resolvedAttr,
                         op.ValueToSet ?? op.FilterValue ?? "",
                         op.TriggerField,
@@ -1051,9 +1053,9 @@ namespace DataverseAI.TextToSolution.AppCode.Services.Modification
                 changeSet.Changes.Add(new PlannedChange
                 {
                     Type = ChangeType.AddCalculatedFieldRule,
-                    Scope = ModificationScope.JavaScript,
+                    Scope = ModificationScope.BusinessRules,
                     TargetElement = resolvedAttr,
-                    Description = string.Format("Add real-time calculated formula rule on '{0}' = {1}",
+                    Description = string.Format("Add Native Business Rule (Calculated Formula) on '{0}' = {1}",
                         resolvedAttr,
                         op.Formula ?? op.ValueToSet ?? ""),
                     IsDeletion = false,
@@ -1065,9 +1067,9 @@ namespace DataverseAI.TextToSolution.AppCode.Services.Modification
                 changeSet.Changes.Add(new PlannedChange
                 {
                     Type = ChangeType.AddErrorNotificationRule,
-                    Scope = ModificationScope.JavaScript,
+                    Scope = ModificationScope.BusinessRules,
                     TargetElement = resolvedAttr,
-                    Description = string.Format("Add conditional error notification rule on '{0}': \"{1}\"",
+                    Description = string.Format("Add Native Business Rule (Error Message) on '{0}': \"{1}\"",
                         resolvedAttr,
                         op.ErrorMessage ?? op.ValueToSet ?? "Validation error"),
                     IsDeletion = false,
@@ -1079,9 +1081,9 @@ namespace DataverseAI.TextToSolution.AppCode.Services.Modification
                 changeSet.Changes.Add(new PlannedChange
                 {
                     Type = ChangeType.AddFieldVisibilityRule,
-                    Scope = ModificationScope.JavaScript,
+                    Scope = ModificationScope.BusinessRules,
                     TargetElement = resolvedAttr,
-                    Description = string.Format("Add conditional visibility rule on '{0}' when '{1}' in [{2}] (ClearWhenHidden={3})",
+                    Description = string.Format("Add Native Business Rule (Visibility) on '{0}' when '{1}' in [{2}] (ClearWhenHidden={3})",
                         resolvedAttr, op.TriggerField, string.Join(", ", op.TriggerValues ?? new List<string>()), op.ClearValueWhenHidden ?? true),
                     IsDeletion = false,
                     Metadata = op
@@ -1126,7 +1128,7 @@ namespace DataverseAI.TextToSolution.AppCode.Services.Modification
                     Metadata = op
                 });
             }
-            else if (action == "upsert_js_function")
+            else if (action == "upsert_js_function" || action == "update_js_function" || action == "edit_js_function")
             {
                 string fn = !string.IsNullOrWhiteSpace(op.FunctionName) ? op.FunctionName : rawTarget;
                 changeSet.Changes.Add(new PlannedChange
@@ -1139,7 +1141,8 @@ namespace DataverseAI.TextToSolution.AppCode.Services.Modification
                     Metadata = op
                 });
             }
-            else if (action == "delete_js_function")
+            else if (action == "delete_js_function" || action == "remove_js_function" ||
+                     action == "delete_script_function" || action == "remove_script_function")
             {
                 string fn = !string.IsNullOrWhiteSpace(op.FunctionName) ? op.FunctionName : rawTarget;
                 changeSet.Changes.Add(new PlannedChange
@@ -1164,14 +1167,17 @@ namespace DataverseAI.TextToSolution.AppCode.Services.Modification
                     Metadata = op
                 });
             }
-            else if (action == "unbind_form_event")
+            else if (action == "unbind_form_event" || action == "remove_form_event" ||
+                     action == "unbind_event" || action == "detach_form_event")
             {
+                string fn = !string.IsNullOrWhiteSpace(op.FunctionName) ? op.FunctionName.Trim() : (!string.IsNullOrWhiteSpace(rawTarget) ? rawTarget : "*");
+                string evDesc = !string.IsNullOrWhiteSpace(op.EventType) ? op.EventType.Trim() : "all events";
                 changeSet.Changes.Add(new PlannedChange
                 {
                     Type = ChangeType.UnbindFormEvent,
                     Scope = ModificationScope.MainForm,
-                    TargetElement = op.FunctionName ?? rawTarget,
-                    Description = string.Format("Unbind event handler '{0}' from form", op.FunctionName ?? rawTarget),
+                    TargetElement = fn,
+                    Description = string.Format("Unbind {0} event handler '{1}' from form", evDesc, fn),
                     IsDeletion = true,
                     Metadata = op
                 });

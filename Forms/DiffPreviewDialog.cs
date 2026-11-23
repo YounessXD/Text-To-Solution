@@ -180,7 +180,7 @@ namespace DataverseAI.TextToSolution.Forms
 
             foreach (var chg in _changeSet.Changes)
             {
-                string scopeStr = chg.Scope.ToString();
+                string scopeStr = chg.Scope == ModificationScope.BusinessRules ? "Business Rule" : chg.Scope.ToString();
                 string actionStr = chg.Type.ToString();
                 string target = chg.TargetElement ?? "-";
                 string desc = chg.Description ?? "";
@@ -195,6 +195,11 @@ namespace DataverseAI.TextToSolution.Forms
                 else if (chg.IsDeletion)
                 {
                     item.ForeColor = Color.FromArgb(209, 52, 56); // Red
+                    item.Font = new Font(_lvChanges.Font, FontStyle.Bold);
+                }
+                else if (chg.Scope == ModificationScope.BusinessRules)
+                {
+                    item.ForeColor = Color.FromArgb(111, 66, 193); // Purple for Native Dataverse Business Rules (Règle métier)
                     item.Font = new Font(_lvChanges.Font, FontStyle.Bold);
                 }
                 else if (chg.Type == ChangeType.CreateSection || chg.Type == ChangeType.CreateTab ||
