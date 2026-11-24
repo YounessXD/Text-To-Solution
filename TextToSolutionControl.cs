@@ -24,26 +24,34 @@ namespace DataverseAI.TextToSolution
         private SolutionPlan _currentPlan;
         private readonly AiService _aiService;
 
-        // UI Controls
+        // UI Controls — Top Bar
         private ToolStrip _toolStrip;
-        private ToolStripButton _tsbSettings;
+        private ToolStripItem _tsbSettings;
         private ToolStripComboBox _tscSolutions;
         private ToolStripButton _tsbLoadSolution;
         private ToolStripButton _tsbRefreshSolutions;
         private ToolStripButton _tsbDeploy;
         private ToolStripButton _tsbHistory;
-        private ToolStripButton _tsbCleanSolution;
-        private ToolStripButton _tsbExportJson;
-        private ToolStripButton _tsbImportJson;
-        private ToolStripButton _tsbClearChat;
+        private ToolStripItem _tsbCleanSolution;
+        private ToolStripItem _tsbExportJson;
+        private ToolStripItem _tsbImportJson;
+        private ToolStripItem _tsbClearChat;
         private ToolStripLabel _tslConnectionStatus;
 
-        private TabControl _tabControl;
-        private TabPage _tabChat;
-        private TabPage _tabSchema;
-        private TabPage _tabLogs;
+        // Studio Shell — Left Navigation Rail & View Host
+        private Panel _pnlNavRail;
+        private Panel _pnlViewContainer;
+        private Panel _pnlViewWorkspace;
+        private Panel _pnlViewChat;
+        private Panel _pnlViewSettings;
+        private Panel _pnlViewLogs;
+        private Dictionary<string, Button> _navButtons;
+        private Dictionary<string, Panel> _navAccentBars;
+        private string _activeViewKey = "chat";
+        private Label _lblSidebarSolution;
+        private Label _lblExplorerSolution;
 
-        // Chat Tab
+        // New Solution (AI Builder) View
         private RichTextBox _rtbChat;
         private TextBox _txtPrompt;
         private Button _btnSend;
@@ -57,7 +65,7 @@ namespace DataverseAI.TextToSolution
         private int _secondsElapsed;
         private bool _isGenerating;
 
-        // Schema Review Tab & AI Copilot
+        // Solution Config & Schema Explorer Controls
         private TextBox _txtSolDisplayName;
         private TextBox _txtSolUniqueName;
         private TextBox _txtSolPrefix;
@@ -86,6 +94,7 @@ namespace DataverseAI.TextToSolution
         private Button _btnApplyCopilot;
         private Button _btnCopilotHistory;
         private Label _lblCopilotStatus;
+        private ContextMenuStrip _cmsQuickPrompts;
 
         // Previews & Tree ContextMenu
         private TabControl _tcPreviews;
@@ -95,12 +104,25 @@ namespace DataverseAI.TextToSolution
         private TablePlan _focusedTable;
         private bool _isLiveSolutionLoaded = false;
 
-        // Logs Tab
+        // Logs View
         private Label _lblLogStatus;
         private ProgressBar _progressBar;
         private RichTextBox _rtbLogs;
         private Button _btnCopyLogs;
         private Button _btnClearLogs;
+
+        // Palette Constants (Fluent Studio Theme)
+        private static readonly Color ColCanvasBg = Color.FromArgb(243, 244, 246);
+        private static readonly Color ColCardBorder = Color.FromArgb(221, 226, 233);
+        private static readonly Color ColHeaderBg = Color.FromArgb(249, 250, 251);
+        private static readonly Color ColNavBg = Color.FromArgb(28, 35, 48);
+        private static readonly Color ColNavHover = Color.FromArgb(40, 49, 66);
+        private static readonly Color ColNavActive = Color.FromArgb(46, 58, 79);
+        private static readonly Color ColPrimary = Color.FromArgb(0, 120, 212);
+        private static readonly Color ColSuccess = Color.FromArgb(16, 124, 65);
+        private static readonly Color ColDanger = Color.FromArgb(196, 43, 28);
+        private static readonly Color ColPurple = Color.FromArgb(107, 70, 193);
+        private static readonly Color ColMuted = Color.FromArgb(96, 104, 117);
 
         public TextToSolutionControl()
         {
@@ -112,109 +134,445 @@ namespace DataverseAI.TextToSolution
         {
             this.SuspendLayout();
             this.Font = new Font("Segoe UI", 9F, FontStyle.Regular, GraphicsUnit.Point);
-            this.BackColor = Color.FromArgb(248, 249, 250);
+            this.BackColor = ColCanvasBg;
 
-            // 1. ToolStrip
-            _toolStrip = new ToolStrip { GripStyle = ToolStripGripStyle.Hidden, BackColor = Color.White, ImageScalingSize = new Size(16, 16) };
-            _tsbSettings = new ToolStripButton("AI Settings (Gemini / Claude)", null, TsbSettings_Click) { Font = new Font("Segoe UI", 9F, FontStyle.Bold) };
+            // =====================================================================
+            // 1. SLIM, NON-CLIPPING TOP HEADER BAR
+            // =====================================================================
+            _toolStrip = new ToolStrip
+            {
+                Dock = DockStyle.Top,
+                GripStyle = ToolStripGripStyle.Hidden,
+                BackColor = Color.White,
+                AutoSize = false,
+                Height = 40,
+                Padding = new Padding(8, 0, 10, 0),
+                RenderMode = ToolStripRenderMode.System
+            };
+            _toolStrip.Paint += (s, e) =>
+            {
+                using (var pen = new Pen(ColCardBorder))
+                    e.Graphics.DrawLine(pen, 0, _toolStrip.Height - 1, _toolStrip.Width, _toolStrip.Height - 1);
+            };
 
             _tscSolutions = new ToolStripComboBox("SolutionsDropdown")
             {
                 DropDownStyle = ComboBoxStyle.DropDownList,
-                Width = 220,
-                ToolTipText = "Select an unmanaged solution from connected Dataverse environment"
+                Width = 215,
+                FlatStyle = FlatStyle.Standard,
+                ToolTipText = "Select an unmanaged solution from the connected Dataverse environment"
             };
             _tscSolutions.SelectedIndexChanged += (s, e) =>
             {
                 _tsbLoadSolution.Enabled = (_tscSolutions.SelectedItem != null && this.Service != null);
             };
 
-            _tsbLoadSolution = new ToolStripButton("📂 Load Solution", null, (s, e) => LoadSelectedSolution())
+            _tsbLoadSolution = new ToolStripButton("📂 Load", null, (s, e) => LoadSelectedSolution())
             {
                 Font = new Font("Segoe UI", 9F, FontStyle.Bold),
-                ForeColor = Color.FromArgb(0, 90, 158),
+                ForeColor = ColPrimary,
                 Enabled = false,
-                ToolTipText = "Reverse-engineer the selected live solution into SolutionPlan"
+                Margin = new Padding(4, 0, 2, 0),
+                ToolTipText = "Load & reverse-engineer the selected Dataverse solution"
             };
 
             _tsbRefreshSolutions = new ToolStripButton("🔄", null, (s, e) => LoadUnmanagedSolutionsDropdown())
             {
-                ToolTipText = "Refresh list of unmanaged solutions from Dataverse"
+                ToolTipText = "Refresh unmanaged solutions list"
             };
 
-            _tsbDeploy = new ToolStripButton("Deploy to Dataverse", null, (s, e) => StartDeployment()) { Enabled = false, ForeColor = Color.FromArgb(0, 120, 212), Font = new Font("Segoe UI", 9F, FontStyle.Bold) };
-            _tsbHistory = new ToolStripButton("🕒 Git History & Rollback", null, (s, e) => OpenVersionHistoryDialog())
+            _tsbDeploy = new ToolStripButton("🚀 Deploy", null, (s, e) => StartDeployment())
             {
-                ForeColor = Color.FromArgb(111, 66, 193),
+                Enabled = false,
+                ForeColor = ColPrimary,
                 Font = new Font("Segoe UI", 9F, FontStyle.Bold),
-                ToolTipText = "Open Git-style Version History, inspect Before/After XML & layout diffs, and rollback to any previous state"
+                Margin = new Padding(4, 0, 4, 0),
+                ToolTipText = "Deploy checked solution changes to Dataverse"
             };
-            _tsbCleanSolution = new ToolStripButton("🗑️ Clean / Delete Solution Components", null, (s, e) => StartSolutionCleanup()) { ForeColor = Color.FromArgb(180, 0, 0), Font = new Font("Segoe UI", 9F, FontStyle.Bold), ToolTipText = "Wipe an unmanaged solution and its components from Dataverse" };
-            _tsbExportJson = new ToolStripButton("Export Schema", null, TsbExportJson_Click) { Enabled = false };
-            _tsbImportJson = new ToolStripButton("Import Schema", null, TsbImportJson_Click);
-            _tsbClearChat = new ToolStripButton("Clear Chat", null, TsbClearChat_Click);
 
-            _tslConnectionStatus = new ToolStripLabel("Not connected") { Alignment = ToolStripItemAlignment.Right, ForeColor = Color.Red, Font = new Font("Segoe UI", 9F, FontStyle.Bold) };
+            _tsbHistory = new ToolStripButton("🕒 History", null, (s, e) => OpenVersionHistoryDialog())
+            {
+                ForeColor = ColPurple,
+                Font = new Font("Segoe UI", 9F, FontStyle.Bold),
+                Margin = new Padding(2, 0, 4, 0),
+                ToolTipText = "Open Version History to Deploy/Rollback, Export, or Import Snapshots"
+            };
+
+            var tsbTopImport = new ToolStripButton("📥 Import", null, TsbImportJson_Click)
+            {
+                ForeColor = ColSuccess,
+                Font = new Font("Segoe UI", 9F, FontStyle.Bold),
+                Margin = new Padding(2, 0, 4, 0),
+                ToolTipText = "Import an exported Version Snapshot (*.dvsnap.json) or Solution Schema (*.json)"
+            };
+
+            // Secondary utilities tucked neatly into a single dropdown menu so the toolbar never overflows
+            var tsddMore = new ToolStripDropDownButton("⋯ Tools")
+            {
+                Font = new Font("Segoe UI", 9F, FontStyle.Regular),
+                ForeColor = Color.FromArgb(45, 52, 64),
+                Margin = new Padding(2, 0, 4, 0)
+            };
+
+            var miSettings = new ToolStripMenuItem("⚙️ AI Settings (Gemini / Claude)...", null, TsbSettings_Click) { Font = new Font("Segoe UI", 9F, FontStyle.Bold) };
+            var miExport = new ToolStripMenuItem("📤 Export Schema (.json)...", null, TsbExportJson_Click) { Enabled = false };
+            var miClearChat = new ToolStripMenuItem("🧹 Clear AI Chat History", null, TsbClearChat_Click);
+            var miClean = new ToolStripMenuItem("🗑️ Clean / Wipe Solution Components...", null, (s, e) => StartSolutionCleanup())
+            {
+                ForeColor = ColDanger,
+                Font = new Font("Segoe UI", 9F, FontStyle.Bold)
+            };
+
+            _tsbSettings = miSettings;
+            _tsbExportJson = miExport;
+            _tsbImportJson = tsbTopImport;
+            _tsbClearChat = miClearChat;
+            _tsbCleanSolution = miClean;
+
+            tsddMore.DropDownItems.AddRange(new ToolStripItem[]
+            {
+                miSettings,
+                new ToolStripSeparator(),
+                miExport,
+                miClearChat,
+                new ToolStripSeparator(),
+                miClean
+            });
+
+            _tslConnectionStatus = new ToolStripLabel("● Not connected")
+            {
+                Alignment = ToolStripItemAlignment.Right,
+                ForeColor = ColDanger,
+                Font = new Font("Segoe UI", 8.5F, FontStyle.Bold)
+            };
 
             _toolStrip.Items.AddRange(new ToolStripItem[]
             {
-                _tsbSettings,
-                new ToolStripSeparator(),
-                new ToolStripLabel("Live Solution:") { Font = new Font("Segoe UI", 8.5F, FontStyle.Italic) },
+                new ToolStripLabel("Solution:") { Font = new Font("Segoe UI", 8.5F, FontStyle.Bold), ForeColor = ColMuted },
                 _tscSolutions,
                 _tsbLoadSolution,
                 _tsbRefreshSolutions,
                 new ToolStripSeparator(),
                 _tsbDeploy,
                 _tsbHistory,
-                _tsbCleanSolution,
-                new ToolStripSeparator(),
-                _tsbExportJson,
-                _tsbImportJson,
-                new ToolStripSeparator(),
-                _tsbClearChat,
+                tsbTopImport,
+                tsddMore,
                 _tslConnectionStatus
             });
 
-            // 2. TabControl
-            _tabControl = new TabControl { Dock = DockStyle.Fill, Padding = new Point(12, 6) };
+            // =====================================================================
+            // 2. SLIM BOTTOM STATUS BAR
+            // =====================================================================
+            var pnlStatusBar = new Panel
+            {
+                Dock = DockStyle.Bottom,
+                Height = 26,
+                BackColor = Color.White,
+                Padding = new Padding(12, 0, 12, 0)
+            };
+            pnlStatusBar.Paint += (s, e) =>
+            {
+                using (var pen = new Pen(ColCardBorder))
+                    e.Graphics.DrawLine(pen, 0, 0, pnlStatusBar.Width, 0);
+            };
 
-            _tabChat = new TabPage("💬 AI Chat Assistant");
-            _tabSchema = new TabPage("📋 Schema Review & Architecture");
-            _tabLogs = new TabPage("🚀 Deployment & Logs");
+            _lblScopeSummary = new Label
+            {
+                Text = "Ready — Load a live solution above or create a new one with AI Builder.",
+                Dock = DockStyle.Fill,
+                TextAlign = ContentAlignment.MiddleLeft,
+                Font = new Font("Segoe UI", 8.25F, FontStyle.Regular),
+                ForeColor = ColMuted
+            };
+
+            var lnkLogs = new LinkLabel
+            {
+                Text = "📜 Activity Logs",
+                Dock = DockStyle.Right,
+                Width = 96,
+                TextAlign = ContentAlignment.MiddleRight,
+                Font = new Font("Segoe UI", 8.25F, FontStyle.Bold),
+                LinkColor = ColPrimary,
+                ActiveLinkColor = ColPrimary,
+                LinkBehavior = LinkBehavior.HoverUnderline
+            };
+            lnkLogs.LinkClicked += (s, e) => SwitchMainView("logs");
+
+            pnlStatusBar.Controls.Add(_lblScopeSummary);
+            pnlStatusBar.Controls.Add(lnkLogs);
+
+            // =====================================================================
+            // 3. LEFT NAVIGATION RAIL (SLEEK STUDIO SIDEBAR)
+            // =====================================================================
+            _pnlNavRail = new Panel
+            {
+                Dock = DockStyle.Left,
+                Width = 172,
+                BackColor = ColNavBg,
+                Padding = new Padding(0, 12, 0, 12)
+            };
+
+            var pnlBrand = new Panel { Dock = DockStyle.Top, Height = 50, Padding = new Padding(14, 2, 12, 8) };
+            var lblBrandTitle = new Label
+            {
+                Text = "Dataverse AI",
+                Dock = DockStyle.Top,
+                Height = 22,
+                Font = new Font("Segoe UI", 11F, FontStyle.Bold),
+                ForeColor = Color.White
+            };
+            var lblBrandSub = new Label
+            {
+                Text = "Solution Studio",
+                Dock = DockStyle.Top,
+                Height = 16,
+                Font = new Font("Segoe UI", 8F, FontStyle.Regular),
+                ForeColor = Color.FromArgb(148, 163, 184)
+            };
+            pnlBrand.Controls.Add(lblBrandSub);
+            pnlBrand.Controls.Add(lblBrandTitle);
+
+            _navButtons = new Dictionary<string, Button>(StringComparer.OrdinalIgnoreCase);
+            _navAccentBars = new Dictionary<string, Panel>(StringComparer.OrdinalIgnoreCase);
+
+            var pnlNavList = new Panel { Dock = DockStyle.Top, Height = 200, Padding = new Padding(0, 6, 0, 0) };
+            var navLogs = CreateNavItem("logs", "📜  Activity Logs");
+            var navSettings = CreateNavItem("settings", "⚙️  Solution Config");
+            var navChat = CreateNavItem("chat", "✨  New Solution");
+            var navWorkspace = CreateNavItem("workspace", "🧩  Workspace");
+            pnlNavList.Controls.Add(navLogs);
+            pnlNavList.Controls.Add(navSettings);
+            pnlNavList.Controls.Add(navChat);
+            pnlNavList.Controls.Add(navWorkspace);
+
+            // Subtle active solution card pinned at bottom of sidebar
+            var pnlSidebarFooter = new Panel
+            {
+                Dock = DockStyle.Bottom,
+                Height = 68,
+                Padding = new Padding(12, 8, 12, 6),
+                BackColor = Color.FromArgb(22, 28, 39)
+            };
+            var lblSolCaption = new Label
+            {
+                Text = "ACTIVE SOLUTION",
+                Dock = DockStyle.Top,
+                Height = 15,
+                Font = new Font("Segoe UI", 7F, FontStyle.Bold),
+                ForeColor = Color.FromArgb(120, 138, 165)
+            };
+            _lblSidebarSolution = new Label
+            {
+                Text = "None loaded",
+                Dock = DockStyle.Fill,
+                Font = new Font("Segoe UI", 8.25F, FontStyle.Regular),
+                ForeColor = Color.FromArgb(226, 232, 240)
+            };
+            pnlSidebarFooter.Controls.Add(_lblSidebarSolution);
+            pnlSidebarFooter.Controls.Add(lblSolCaption);
+
+            _pnlNavRail.Controls.Add(pnlNavList);
+            _pnlNavRail.Controls.Add(pnlBrand);
+            _pnlNavRail.Controls.Add(pnlSidebarFooter);
+
+            // =====================================================================
+            // 4. MAIN CONTENT VIEW HOST (4 FOCUSED, UNCLUTTERED PAGES)
+            // =====================================================================
+            _pnlViewContainer = new Panel
+            {
+                Dock = DockStyle.Fill,
+                BackColor = ColCanvasBg
+            };
+
+            _pnlViewWorkspace = new Panel { Dock = DockStyle.Fill, BackColor = ColCanvasBg, Visible = false };
+            _pnlViewChat = new Panel { Dock = DockStyle.Fill, BackColor = ColCanvasBg, Visible = false };
+            _pnlViewSettings = new Panel { Dock = DockStyle.Fill, BackColor = ColCanvasBg, Visible = false };
+            _pnlViewLogs = new Panel { Dock = DockStyle.Fill, BackColor = ColCanvasBg, Visible = false };
 
             SetupChatTab();
             SetupSchemaTab();
+            SetupSolutionConfigView();
             SetupLogsTab();
 
-            _tabControl.TabPages.AddRange(new TabPage[] { _tabChat, _tabSchema, _tabLogs });
+            _pnlViewContainer.Controls.Add(_pnlViewWorkspace);
+            _pnlViewContainer.Controls.Add(_pnlViewChat);
+            _pnlViewContainer.Controls.Add(_pnlViewSettings);
+            _pnlViewContainer.Controls.Add(_pnlViewLogs);
 
-            this.Controls.Add(_tabControl);
+            // Docking order: Fill first, then Left, Bottom, Top
+            this.Controls.Add(_pnlViewContainer);
+            this.Controls.Add(_pnlNavRail);
+            this.Controls.Add(pnlStatusBar);
             this.Controls.Add(_toolStrip);
+
+            SwitchMainView("chat");
 
             this.Load += TextToSolutionControl_Load;
             this.ResumeLayout(false);
             this.PerformLayout();
         }
 
-        #region Setup Tabs
+        private Panel CreateNavItem(string key, string label)
+        {
+            var row = new Panel
+            {
+                Dock = DockStyle.Top,
+                Height = 42,
+                BackColor = ColNavBg,
+                Cursor = Cursors.Hand
+            };
+
+            var accent = new Panel
+            {
+                Dock = DockStyle.Left,
+                Width = 4,
+                BackColor = ColNavBg
+            };
+
+            var btn = new Button
+            {
+                Text = label,
+                Dock = DockStyle.Fill,
+                FlatStyle = FlatStyle.Flat,
+                TextAlign = ContentAlignment.MiddleLeft,
+                Padding = new Padding(12, 0, 8, 0),
+                Font = new Font("Segoe UI", 9.25F, FontStyle.Regular),
+                ForeColor = Color.FromArgb(203, 213, 225),
+                BackColor = ColNavBg,
+                Cursor = Cursors.Hand,
+                TabStop = false
+            };
+            btn.FlatAppearance.BorderSize = 0;
+            btn.FlatAppearance.MouseOverBackColor = ColNavHover;
+            btn.FlatAppearance.MouseDownBackColor = ColNavActive;
+            btn.Click += (s, e) => SwitchMainView(key);
+
+            row.Controls.Add(btn);
+            row.Controls.Add(accent);
+
+            _navButtons[key] = btn;
+            _navAccentBars[key] = accent;
+            return row;
+        }
+
+        private void SwitchMainView(string viewKey)
+        {
+            if (string.IsNullOrWhiteSpace(viewKey)) return;
+            _activeViewKey = viewKey.Trim().ToLowerInvariant();
+
+            if (_pnlViewWorkspace != null) _pnlViewWorkspace.Visible = (_activeViewKey == "workspace");
+            if (_pnlViewChat != null) _pnlViewChat.Visible = (_activeViewKey == "chat");
+            if (_pnlViewSettings != null) _pnlViewSettings.Visible = (_activeViewKey == "settings");
+            if (_pnlViewLogs != null) _pnlViewLogs.Visible = (_activeViewKey == "logs");
+
+            if (_navButtons != null)
+            {
+                foreach (var kv in _navButtons)
+                {
+                    bool active = string.Equals(kv.Key, _activeViewKey, StringComparison.OrdinalIgnoreCase);
+                    kv.Value.BackColor = active ? ColNavActive : ColNavBg;
+                    kv.Value.ForeColor = active ? Color.White : Color.FromArgb(203, 213, 225);
+                    kv.Value.Font = new Font("Segoe UI", 9.25F, active ? FontStyle.Bold : FontStyle.Regular);
+                    if (_navAccentBars != null && _navAccentBars.ContainsKey(kv.Key))
+                    {
+                        _navAccentBars[kv.Key].BackColor = active ? ColPrimary : ColNavBg;
+                    }
+                }
+            }
+        }
+
+        private Panel CreateCard(string headerTitle, Control rightHeaderControl, out Panel bodyHost)
+        {
+            var card = new Panel
+            {
+                Dock = DockStyle.Fill,
+                BackColor = Color.White,
+                Padding = new Padding(1)
+            };
+            card.Paint += (s, e) =>
+            {
+                using (var pen = new Pen(ColCardBorder))
+                    e.Graphics.DrawRectangle(pen, 0, 0, card.Width - 1, card.Height - 1);
+            };
+
+            var header = new Panel
+            {
+                Dock = DockStyle.Top,
+                Height = 36,
+                BackColor = ColHeaderBg,
+                Padding = new Padding(12, 0, 10, 0)
+            };
+            header.Paint += (s, e) =>
+            {
+                using (var pen = new Pen(ColCardBorder))
+                    e.Graphics.DrawLine(pen, 0, header.Height - 1, header.Width, header.Height - 1);
+            };
+
+            var lbl = new Label
+            {
+                Text = headerTitle,
+                Dock = DockStyle.Fill,
+                TextAlign = ContentAlignment.MiddleLeft,
+                Font = new Font("Segoe UI", 9.25F, FontStyle.Bold),
+                ForeColor = Color.FromArgb(30, 41, 59)
+            };
+
+            if (rightHeaderControl != null)
+            {
+                rightHeaderControl.Dock = DockStyle.Right;
+                header.Controls.Add(rightHeaderControl);
+            }
+            header.Controls.Add(lbl);
+
+            bodyHost = new Panel
+            {
+                Dock = DockStyle.Fill,
+                BackColor = Color.White
+            };
+
+            card.Controls.Add(bodyHost);
+            card.Controls.Add(header);
+            return card;
+        }
+
+        #region Setup Views
 
         private void SetupChatTab()
         {
-            var split = new SplitContainer
+            _pnlViewChat.Padding = new Padding(14);
+
+            Panel cardBody;
+            var card = CreateCard("✨ AI Solution Architect — Build a New Solution from Scratch", null, out cardBody);
+
+            // Clean horizontal starter templates strip (reclaims 220px vs old left sidebar!)
+            var pnlTemplates = new Panel
             {
-                Dock = DockStyle.Fill,
-                Orientation = Orientation.Vertical,
-                SplitterDistance = 220,
-                Panel1MinSize = 180
+                Dock = DockStyle.Top,
+                Height = 40,
+                BackColor = Color.FromArgb(248, 250, 252),
+                Padding = new Padding(10, 6, 10, 6)
+            };
+            pnlTemplates.Paint += (s, e) =>
+            {
+                using (var pen = new Pen(ColCardBorder))
+                    e.Graphics.DrawLine(pen, 0, pnlTemplates.Height - 1, pnlTemplates.Width, pnlTemplates.Height - 1);
             };
 
-            // Left panel: Starter templates
-            var pnlLeft = new Panel { Dock = DockStyle.Fill, Padding = new Padding(10), BackColor = Color.White };
-            var lblTemplates = new Label { Text = "Prompt Templates", Font = new Font("Segoe UI", 10F, FontStyle.Bold), Dock = DockStyle.Top, Height = 25 };
-            var lblTemplatesHint = new Label { Text = "Click to load sample requirements:", ForeColor = Color.Gray, Dock = DockStyle.Top, Height = 20 };
-
-            var flowTemplates = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, AutoScroll = true, WrapContents = false };
+            var flowTemplates = new FlowLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                FlowDirection = FlowDirection.LeftToRight,
+                WrapContents = false,
+                AutoScroll = false
+            };
+            flowTemplates.Controls.Add(new Label
+            {
+                Text = "Templates:",
+                AutoSize = true,
+                Font = new Font("Segoe UI", 8.5F, FontStyle.Bold),
+                ForeColor = ColMuted,
+                Margin = new Padding(0, 5, 8, 0)
+            });
             flowTemplates.Controls.AddRange(new Control[]
             {
                 CreateTemplateButton("Fleet & Vehicles", "Create a Fleet Management solution. Include a Vehicle table (License Plate, Model, Year, VIN, Status: Active/Maintenance/Retired) and a Maintenance Record table (Service Date, Cost, Description, Service Type: Oil/Tires/Inspection/Repair) linked to the Vehicle."),
@@ -223,49 +581,47 @@ namespace DataverseAI.TextToSolution
                 CreateTemplateButton("HR Onboarding", "Create an Employee Onboarding solution. Include Candidate table (Full Name, Personal Email, Position, Start Date, Department) and Onboarding Task table (Task Name, Due Date, Completed, Assigned To) linked to Candidate."),
                 CreateTemplateButton("Asset Inventory", "Create an IT Asset Inventory system with Hardware Asset table (Asset Tag, Serial Number, Category: Laptop/Monitor/Server, Purchase Date, Purchase Price) and Assignment table (Assigned Date, Returned Date, Condition) linked to Asset.")
             });
+            pnlTemplates.Controls.Add(flowTemplates);
 
-            pnlLeft.Controls.Add(flowTemplates);
-            pnlLeft.Controls.Add(lblTemplatesHint);
-            pnlLeft.Controls.Add(lblTemplates);
-            split.Panel1.Controls.Add(pnlLeft);
-
-            // Right panel: Chat messages + Prominent Loading Banner + input
-            var pnlRight = new Panel { Dock = DockStyle.Fill, BackColor = Color.White };
             _rtbChat = new RichTextBox
             {
                 Dock = DockStyle.Fill,
                 ReadOnly = true,
-                BackColor = Color.FromArgb(250, 251, 252),
+                BackColor = Color.White,
                 BorderStyle = BorderStyle.None,
-                Font = new Font("Segoe UI", 9.5F)
+                Font = new Font("Segoe UI", 9.5F),
+                Padding = new Padding(12)
             };
 
-            // Dedicated Animated Generation Banner
+            var pnlChatPad = new Panel { Dock = DockStyle.Fill, Padding = new Padding(12, 8, 12, 8), BackColor = Color.White };
+            pnlChatPad.Controls.Add(_rtbChat);
+
+            // Animated Generation Banner
             _pnlGenerating = new Panel
             {
                 Dock = DockStyle.Bottom,
-                Height = 64,
-                BackColor = Color.FromArgb(235, 243, 252), // Modern soft azure accent
-                Padding = new Padding(12, 6, 12, 6),
+                Height = 62,
+                BackColor = Color.FromArgb(235, 243, 252),
+                Padding = new Padding(14, 6, 14, 6),
                 Visible = false
             };
 
             _lblGeneratingTitle = new Label
             {
                 Dock = DockStyle.Top,
-                Height = 22,
+                Height = 20,
                 Text = "🤖 AI Architect is generating solution schema...",
                 Font = new Font("Segoe UI", 9.5F, FontStyle.Bold),
-                ForeColor = Color.FromArgb(0, 120, 212)
+                ForeColor = ColPrimary
             };
 
             _lblGeneratingDetail = new Label
             {
                 Dock = DockStyle.Top,
-                Height = 20,
-                Text = "Contacting AI model • Designing tables, columns, 3-column forms, scripts & sitemap...",
+                Height = 18,
+                Text = "Contacting AI model • Designing tables, columns, forms, scripts & sitemap...",
                 Font = new Font("Segoe UI", 8.5F),
-                ForeColor = Color.FromArgb(80, 90, 100)
+                ForeColor = ColMuted
             };
 
             _pbGenerating = new ProgressBar
@@ -280,14 +636,20 @@ namespace DataverseAI.TextToSolution
             _pnlGenerating.Controls.Add(_lblGeneratingTitle);
             _pnlGenerating.Controls.Add(_pbGenerating);
 
-            // Input Panel
-            var pnlInput = new Panel { Dock = DockStyle.Bottom, Height = 140, Padding = new Padding(10), BackColor = Color.White };
+            // Input Footer
+            var pnlInput = new Panel { Dock = DockStyle.Bottom, Height = 132, Padding = new Padding(12, 8, 12, 10), BackColor = ColHeaderBg };
+            pnlInput.Paint += (s, e) =>
+            {
+                using (var pen = new Pen(ColCardBorder))
+                    e.Graphics.DrawLine(pen, 0, 0, pnlInput.Width, 0);
+            };
 
             _txtPrompt = new TextBox
             {
                 Multiline = true,
                 ScrollBars = ScrollBars.Vertical,
                 Dock = DockStyle.Fill,
+                BorderStyle = BorderStyle.FixedSingle,
                 Font = new Font("Segoe UI", 9.5F),
                 Text = "Describe the solution you want to build (e.g., 'Create a solution called RealEstate with Properties and Inspections tables...')"
             };
@@ -305,55 +667,55 @@ namespace DataverseAI.TextToSolution
                 }
             };
 
-            var pnlInputActions = new Panel { Dock = DockStyle.Bottom, Height = 42, Padding = new Padding(0, 6, 0, 0) };
+            var pnlInputActions = new Panel { Dock = DockStyle.Bottom, Height = 40, Padding = new Padding(0, 8, 0, 0) };
             _lblChatStatus = new Label
             {
-                Text = "Ready. Type requirements.",
-                ForeColor = Color.Gray,
+                Text = "Ready. Describe requirements or pick a template above (Ctrl+Enter to run).",
+                ForeColor = ColMuted,
                 AutoSize = true,
                 Dock = DockStyle.Left,
-                Padding = new Padding(0, 8, 0, 0)
+                Padding = new Padding(0, 7, 0, 0)
             };
+
             _btnSend = new Button
             {
-                Text = "Generate Solution Schema",
+                Text = "✨ Generate Solution Schema",
                 Dock = DockStyle.Right,
-                Width = 240,
-                BackColor = Color.FromArgb(0, 120, 212),
+                Width = 220,
+                BackColor = ColPrimary,
                 ForeColor = Color.White,
-                Font = new Font("Segoe UI", 9.5F, FontStyle.Bold),
+                FlatStyle = FlatStyle.Flat,
+                Font = new Font("Segoe UI", 9F, FontStyle.Bold),
                 Cursor = Cursors.Hand
             };
+            _btnSend.FlatAppearance.BorderSize = 0;
             _btnSend.Click += BtnSend_Click;
-
-            pnlInputActions.Controls.Add(_lblChatStatus);
 
             _chkEnterpriseMode = new CheckBox
             {
-                Text = "🏢 Enterprise Multi-Agent (CEO + Deep Workers)",
+                Text = "🏢 Enterprise Multi-Agent",
                 Font = new Font("Segoe UI", 8.5F, FontStyle.Bold),
-                ForeColor = Color.FromArgb(0, 120, 212),
+                ForeColor = ColPrimary,
                 AutoSize = true,
                 Checked = true,
                 Dock = DockStyle.Right,
-                Padding = new Padding(0, 6, 12, 0)
+                Padding = new Padding(0, 6, 14, 0)
             };
 
+            pnlInputActions.Controls.Add(_lblChatStatus);
             pnlInputActions.Controls.Add(_chkEnterpriseMode);
             pnlInputActions.Controls.Add(_btnSend);
 
             pnlInput.Controls.Add(_txtPrompt);
             pnlInput.Controls.Add(pnlInputActions);
 
-            // Proper docking order: Fill, then Bottoms
-            pnlRight.Controls.Add(_rtbChat);
-            pnlRight.Controls.Add(_pnlGenerating);
-            pnlRight.Controls.Add(pnlInput);
+            cardBody.Controls.Add(pnlChatPad);
+            cardBody.Controls.Add(_pnlGenerating);
+            cardBody.Controls.Add(pnlInput);
+            cardBody.Controls.Add(pnlTemplates);
 
-            split.Panel2.Controls.Add(pnlRight);
-            _tabChat.Controls.Add(split);
+            _pnlViewChat.Controls.Add(card);
 
-            // Live Timer for generation feedback
             _generationTimer = new Timer { Interval = 1000 };
             _generationTimer.Tick += GenerationTimer_Tick;
         }
@@ -363,14 +725,18 @@ namespace DataverseAI.TextToSolution
             var btn = new Button
             {
                 Text = title,
-                Width = 190,
-                Height = 32,
-                Margin = new Padding(0, 0, 0, 8),
-                BackColor = Color.FromArgb(243, 242, 241),
-                TextAlign = ContentAlignment.MiddleLeft,
-                FlatStyle = FlatStyle.Flat
+                AutoSize = true,
+                Height = 25,
+                Margin = new Padding(0, 0, 6, 0),
+                Padding = new Padding(6, 0, 6, 0),
+                BackColor = Color.White,
+                ForeColor = Color.FromArgb(51, 65, 85),
+                Font = new Font("Segoe UI", 8.25F, FontStyle.Regular),
+                FlatStyle = FlatStyle.Flat,
+                Cursor = Cursors.Hand
             };
-            btn.FlatAppearance.BorderColor = Color.FromArgb(220, 220, 220);
+            btn.FlatAppearance.BorderColor = ColCardBorder;
+            btn.FlatAppearance.MouseOverBackColor = Color.FromArgb(235, 243, 252);
             btn.Click += (s, e) =>
             {
                 _txtPrompt.Text = prompt;
@@ -381,80 +747,52 @@ namespace DataverseAI.TextToSolution
 
         private void SetupSchemaTab()
         {
-            var pnlTop = new GroupBox
-            {
-                Text = " Solution Details ",
-                Dock = DockStyle.Top,
-                Height = 75,
-                Padding = new Padding(10),
-                BackColor = Color.White
-            };
-
-            var layoutSol = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 4 };
-            layoutSol.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 35F));
-            layoutSol.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 35F));
-            layoutSol.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 15F));
-            layoutSol.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 15F));
-
-            _txtSolDisplayName = new TextBox { Dock = DockStyle.Fill };
-            _txtSolUniqueName = new TextBox { Dock = DockStyle.Fill };
-            _txtSolPrefix = new TextBox { Dock = DockStyle.Fill };
-            _txtSolVersion = new TextBox { Dock = DockStyle.Fill };
-            _txtSolVersion.TextChanged += (s, e) =>
-            {
-                if (_currentPlan != null && _currentPlan.Solution != null)
-                {
-                    _currentPlan.Solution.Version = _txtSolVersion.Text.Trim();
-                }
-                UpdateConnectionStatus();
-            };
-
-            layoutSol.Controls.Add(new Label { Text = "Display Name:", AutoSize = true }, 0, 0);
-            layoutSol.Controls.Add(new Label { Text = "Unique Name:", AutoSize = true }, 1, 0);
-            layoutSol.Controls.Add(new Label { Text = "Prefix:", AutoSize = true }, 2, 0);
-            layoutSol.Controls.Add(new Label { Text = "Version:", AutoSize = true }, 3, 0);
-
-            layoutSol.Controls.Add(_txtSolDisplayName, 0, 1);
-            layoutSol.Controls.Add(_txtSolUniqueName, 1, 1);
-            layoutSol.Controls.Add(_txtSolPrefix, 2, 1);
-            layoutSol.Controls.Add(_txtSolVersion, 3, 1);
-
-            pnlTop.Controls.Add(layoutSol);
-
-            // Advanced automation options panel
-            var pnlAdvanced = new Panel { Dock = DockStyle.Top, Height = 36, Padding = new Padding(10, 5, 10, 5), BackColor = Color.FromArgb(245, 247, 250) };
-            var flowOptions = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.LeftToRight };
-
-            _chkArrangeForm = new CheckBox { Text = "✨ Enterprise Forms (Tabs, 2/3-Col Sections & Subgrids)", Checked = true, AutoSize = true, Margin = new Padding(0, 4, 18, 0), Font = new Font("Segoe UI", 9F, FontStyle.Bold), ForeColor = Color.FromArgb(0, 90, 158) };
-            _chkConfigureViews = new CheckBox { Text = "📊 Entity Views (Grid Columns)", Checked = true, AutoSize = true, Margin = new Padding(0, 4, 18, 0), Font = new Font("Segoe UI", 9F, FontStyle.Bold), ForeColor = Color.FromArgb(0, 120, 215) };
-            _chkAddToSiteMap = new CheckBox { Text = "🗺️ App SiteMap Navigation (Dedicated Zone)", Checked = true, AutoSize = true, Margin = new Padding(0, 4, 18, 0), Font = new Font("Segoe UI", 9F, FontStyle.Bold), ForeColor = Color.FromArgb(16, 124, 65) };
-            _chkGenerateClientScript = new CheckBox { Text = "📜 Client Script Logic", Checked = true, AutoSize = true, Margin = new Padding(0, 4, 18, 0), Font = new Font("Segoe UI", 9F, FontStyle.Bold), ForeColor = Color.FromArgb(112, 76, 178) };
-
-            flowOptions.Controls.AddRange(new Control[] { _chkArrangeForm, _chkConfigureViews, _chkAddToSiteMap, _chkGenerateClientScript });
-            pnlAdvanced.Controls.Add(flowOptions);
+            _pnlViewWorkspace.Padding = new Padding(12);
 
             var split = new SplitContainer
             {
                 Dock = DockStyle.Fill,
                 Orientation = Orientation.Vertical,
-                SplitterDistance = 460
+                BackColor = ColCanvasBg,
+                SplitterWidth = 8,
+                Panel1MinSize = 25,
+                Panel2MinSize = 25
             };
 
-            // Left: TreeView with Action Legend
-            var pnlTreeContainer = new Panel { Dock = DockStyle.Fill };
+            // =====================================================================
+            // LEFT COLUMN: SOLUTION EXPLORER CARD
+            // =====================================================================
+            _lblExplorerSolution = new Label
+            {
+                Text = "",
+                AutoSize = true,
+                TextAlign = ContentAlignment.MiddleRight,
+                Font = new Font("Segoe UI", 8F, FontStyle.Regular),
+                ForeColor = ColMuted,
+                Padding = new Padding(0, 10, 0, 0)
+            };
+
+            Panel explorerBody;
+            var explorerCard = CreateCard("📂 Solution Explorer", _lblExplorerSolution, out explorerBody);
+
             var pnlLegend = new Panel
             {
                 Dock = DockStyle.Top,
                 Height = 26,
-                BackColor = Color.FromArgb(243, 242, 241),
-                Padding = new Padding(6, 4, 6, 4)
+                BackColor = Color.FromArgb(248, 250, 252),
+                Padding = new Padding(10, 4, 8, 4)
+            };
+            pnlLegend.Paint += (s, e) =>
+            {
+                using (var pen = new Pen(ColCardBorder))
+                    e.Graphics.DrawLine(pen, 0, pnlLegend.Height - 1, pnlLegend.Width, pnlLegend.Height - 1);
             };
             var lblLegend = new Label
             {
-                Text = "🟢 [+ Create]   🟡 [~ Update]   🔴 [- Delete]   ⚪ [Unchanged]",
+                Text = "🟢 Create   🟡 Update   🔴 Delete   ⚪ Same",
                 Dock = DockStyle.Fill,
-                Font = new Font("Segoe UI", 8F, FontStyle.Bold),
-                ForeColor = Color.FromArgb(64, 64, 64)
+                Font = new Font("Segoe UI", 7.75F, FontStyle.Bold),
+                ForeColor = ColMuted
             };
             pnlLegend.Controls.Add(lblLegend);
 
@@ -462,8 +800,12 @@ namespace DataverseAI.TextToSolution
             {
                 Dock = DockStyle.Fill,
                 CheckBoxes = true,
-                Font = new Font("Segoe UI", 9.5F),
-                BorderStyle = BorderStyle.FixedSingle
+                Font = new Font("Segoe UI", 9.25F),
+                ItemHeight = 22,
+                BorderStyle = BorderStyle.None,
+                ShowLines = true,
+                FullRowSelect = true,
+                BackColor = Color.White
             };
             _treeSchema.AfterCheck += TreeSchema_AfterCheck;
             _treeSchema.AfterSelect += TreeSchema_AfterSelect;
@@ -479,133 +821,276 @@ namespace DataverseAI.TextToSolution
             SetupTreeContextMenu();
             _treeSchema.ContextMenuStrip = _cmsTreeAction;
 
-            pnlTreeContainer.Controls.Add(_treeSchema);
-            pnlTreeContainer.Controls.Add(pnlLegend);
-            split.Panel1.Controls.Add(pnlTreeContainer);
+            var pnlTreePad = new Panel { Dock = DockStyle.Fill, Padding = new Padding(6, 4, 6, 6), BackColor = Color.White };
+            pnlTreePad.Controls.Add(_treeSchema);
 
-            // Right: AI Copilot panel (top) and multi-tab previews (bottom)
+            explorerBody.Controls.Add(pnlTreePad);
+            explorerBody.Controls.Add(pnlLegend);
+            split.Panel1.Controls.Add(explorerCard);
+
+            // =====================================================================
+            // RIGHT COLUMN: AI COPILOT (TOP) + LIVE INSPECTOR (BOTTOM)
+            // =====================================================================
             var splitRight = new SplitContainer
             {
                 Dock = DockStyle.Fill,
                 Orientation = Orientation.Horizontal,
-                SplitterDistance = 220,
-                Panel1MinSize = 180
+                BackColor = ColCanvasBg,
+                SplitterWidth = 8,
+                Panel1MinSize = 25,
+                Panel2MinSize = 25
             };
 
             var pnlCopilot = SetupCopilotPanel();
             splitRight.Panel1.Controls.Add(pnlCopilot);
 
-            _tcPreviews = new TabControl { Dock = DockStyle.Fill, Padding = new Point(10, 5) };
-            var tpSummary = new TabPage("📋 Architecture & Diff Summary");
-            var tpJs = new TabPage("📜 JavaScript Code Preview");
-            var tpForm = new TabPage("📐 Form Layout Preview");
+            Panel inspectorBody;
+            var inspectorCard = CreateCard("🔍 Live Table Inspector", null, out inspectorBody);
+
+            _tcPreviews = new TabControl
+            {
+                Dock = DockStyle.Fill,
+                Padding = new Point(12, 5),
+                Font = new Font("Segoe UI", 8.75F, FontStyle.Regular)
+            };
+            var tpSummary = new TabPage("📋 Diff & Summary");
+            var tpForm = new TabPage("📐 Form Layout");
+            var tpJs = new TabPage("📜 JavaScript & Rules");
 
             _rtbSummary = new RichTextBox
             {
                 Dock = DockStyle.Fill,
                 ReadOnly = true,
                 BackColor = Color.White,
-                Font = new Font("Segoe UI", 9.5F),
-                BorderStyle = BorderStyle.FixedSingle
+                Font = new Font("Segoe UI", 9.25F),
+                BorderStyle = BorderStyle.None,
+                Padding = new Padding(8)
             };
-            tpSummary.Controls.Add(_rtbSummary);
-
-            _rtbJsPreview = new RichTextBox
-            {
-                Dock = DockStyle.Fill,
-                ReadOnly = true,
-                BackColor = Color.FromArgb(30, 30, 30),
-                ForeColor = Color.FromArgb(220, 220, 220),
-                Font = new Font("Consolas", 9.5F),
-                BorderStyle = BorderStyle.FixedSingle,
-                Text = "// Select a table to view its client-side JavaScript WebResource"
-            };
-            tpJs.Controls.Add(_rtbJsPreview);
+            var pnlSumPad = new Panel { Dock = DockStyle.Fill, Padding = new Padding(8), BackColor = Color.White };
+            pnlSumPad.Controls.Add(_rtbSummary);
+            tpSummary.Controls.Add(pnlSumPad);
 
             _rtbFormPreview = new RichTextBox
             {
                 Dock = DockStyle.Fill,
                 ReadOnly = true,
-                BackColor = Color.FromArgb(250, 250, 252),
-                ForeColor = Color.FromArgb(40, 40, 40),
-                Font = new Font("Consolas", 9.5F),
-                BorderStyle = BorderStyle.FixedSingle,
-                Text = "// Select a table to view its Main Form layout architecture"
+                BackColor = Color.FromArgb(250, 251, 252),
+                ForeColor = Color.FromArgb(30, 41, 59),
+                Font = new Font("Consolas", 9.25F),
+                BorderStyle = BorderStyle.None,
+                Text = "// Select a table in Solution Explorer to inspect its Main Form layout."
             };
-            tpForm.Controls.Add(_rtbFormPreview);
+            var pnlFormPad = new Panel { Dock = DockStyle.Fill, Padding = new Padding(8), BackColor = Color.FromArgb(250, 251, 252) };
+            pnlFormPad.Controls.Add(_rtbFormPreview);
+            tpForm.Controls.Add(pnlFormPad);
 
-            _tcPreviews.TabPages.AddRange(new TabPage[] { tpSummary, tpJs, tpForm });
-            splitRight.Panel2.Controls.Add(_tcPreviews);
+            _rtbJsPreview = new RichTextBox
+            {
+                Dock = DockStyle.Fill,
+                ReadOnly = true,
+                BackColor = Color.FromArgb(26, 30, 38),
+                ForeColor = Color.FromArgb(226, 232, 240),
+                Font = new Font("Consolas", 9.25F),
+                BorderStyle = BorderStyle.None,
+                Text = "// Select a table in Solution Explorer to inspect its JavaScript WebResource and Business Rules."
+            };
+            var pnlJsPad = new Panel { Dock = DockStyle.Fill, Padding = new Padding(8), BackColor = Color.FromArgb(26, 30, 38) };
+            pnlJsPad.Controls.Add(_rtbJsPreview);
+            tpJs.Controls.Add(pnlJsPad);
 
+            _tcPreviews.TabPages.AddRange(new TabPage[] { tpSummary, tpForm, tpJs });
+            var pnlTabsPad = new Panel { Dock = DockStyle.Fill, Padding = new Padding(6), BackColor = Color.White };
+            pnlTabsPad.Controls.Add(_tcPreviews);
+            inspectorBody.Controls.Add(pnlTabsPad);
+
+            splitRight.Panel2.Controls.Add(inspectorCard);
             split.Panel2.Controls.Add(splitRight);
 
-            var pnlBottom = new Panel { Dock = DockStyle.Bottom, Height = 48, Padding = new Padding(10), BackColor = Color.White };
+            // Safely initialize split ratios once the workspace has real rendered dimensions
+            bool splitInitialized = false;
+            split.SizeChanged += (s, e) =>
+            {
+                if (splitInitialized || split.Width < 500) return;
+                try
+                {
+                    int target = Math.Max(260, Math.Min(330, (int)(split.Width * 0.30)));
+                    int maxDist = split.Width - split.Panel2MinSize - split.SplitterWidth;
+                    if (target >= split.Panel1MinSize && target <= maxDist)
+                    {
+                        split.SplitterDistance = target;
+                        splitInitialized = true;
+                    }
+                }
+                catch { }
+            };
+
+            bool splitRightInitialized = false;
+            splitRight.SizeChanged += (s, e) =>
+            {
+                if (splitRightInitialized || splitRight.Height < 320) return;
+                try
+                {
+                    int target = Math.Max(220, Math.Min(275, (int)(splitRight.Height * 0.45)));
+                    int maxDist = splitRight.Height - splitRight.Panel2MinSize - splitRight.SplitterWidth;
+                    if (target >= splitRight.Panel1MinSize && target <= maxDist)
+                    {
+                        splitRight.SplitterDistance = target;
+                        splitRightInitialized = true;
+                    }
+                }
+                catch { }
+            };
+
+            _pnlViewWorkspace.Controls.Add(split);
+        }
+
+        private void SetupSolutionConfigView()
+        {
+            _pnlViewSettings.Padding = new Padding(16);
+            _pnlViewSettings.AutoScroll = true;
+
+            var flowStack = new TableLayoutPanel
+            {
+                Dock = DockStyle.Top,
+                AutoSize = true,
+                ColumnCount = 1,
+                RowCount = 3,
+                BackColor = ColCanvasBg
+            };
+            flowStack.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+
+            // --- Card 1: Solution Metadata ---
+            Panel metaBody;
+            var metaCard = CreateCard("📦 Solution Metadata", null, out metaBody);
+            metaCard.Dock = DockStyle.Top;
+            metaCard.Height = 148;
+            metaCard.Margin = new Padding(0, 0, 0, 12);
+
+            var gridMeta = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                ColumnCount = 2,
+                RowCount = 4,
+                Padding = new Padding(14, 10, 14, 10),
+                BackColor = Color.White
+            };
+            gridMeta.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
+            gridMeta.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
+
+            _txtSolDisplayName = new TextBox { Dock = DockStyle.Fill, Margin = new Padding(0, 2, 16, 8) };
+            _txtSolUniqueName = new TextBox { Dock = DockStyle.Fill, Margin = new Padding(0, 2, 0, 8) };
+            _txtSolPrefix = new TextBox { Dock = DockStyle.Fill, Margin = new Padding(0, 2, 16, 2) };
+            _txtSolVersion = new TextBox { Dock = DockStyle.Fill, Margin = new Padding(0, 2, 0, 2) };
+            _txtSolVersion.TextChanged += (s, e) =>
+            {
+                if (_currentPlan != null && _currentPlan.Solution != null)
+                {
+                    _currentPlan.Solution.Version = _txtSolVersion.Text.Trim();
+                }
+                UpdateConnectionStatus();
+            };
+
+            gridMeta.Controls.Add(new Label { Text = "Display Name", AutoSize = true, Font = new Font("Segoe UI", 8.25F, FontStyle.Bold), ForeColor = ColMuted }, 0, 0);
+            gridMeta.Controls.Add(new Label { Text = "Unique Name", AutoSize = true, Font = new Font("Segoe UI", 8.25F, FontStyle.Bold), ForeColor = ColMuted }, 1, 0);
+            gridMeta.Controls.Add(_txtSolDisplayName, 0, 1);
+            gridMeta.Controls.Add(_txtSolUniqueName, 1, 1);
+            gridMeta.Controls.Add(new Label { Text = "Publisher Prefix", AutoSize = true, Font = new Font("Segoe UI", 8.25F, FontStyle.Bold), ForeColor = ColMuted }, 0, 2);
+            gridMeta.Controls.Add(new Label { Text = "Version", AutoSize = true, Font = new Font("Segoe UI", 8.25F, FontStyle.Bold), ForeColor = ColMuted }, 1, 2);
+            gridMeta.Controls.Add(_txtSolPrefix, 0, 3);
+            gridMeta.Controls.Add(_txtSolVersion, 1, 3);
+            metaBody.Controls.Add(gridMeta);
+
+            // --- Card 2: Global Deployment Automation Options ---
+            Panel optBody;
+            var optCard = CreateCard("⚙️ Deployment Automation Options", null, out optBody);
+            optCard.Dock = DockStyle.Top;
+            optCard.Height = 165;
+            optCard.Margin = new Padding(0, 0, 0, 12);
+
+            var flowOpts = new FlowLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                FlowDirection = FlowDirection.TopDown,
+                WrapContents = false,
+                Padding = new Padding(14, 10, 14, 10),
+                BackColor = Color.White
+            };
+
+            _chkArrangeForm = new CheckBox { Text = "✨ Enterprise Forms — Arrange Main Form tabs, 2/3-column sections & subgrids", Checked = true, AutoSize = true, Margin = new Padding(0, 2, 0, 8), Font = new Font("Segoe UI", 9F, FontStyle.Regular), ForeColor = Color.FromArgb(30, 41, 59) };
+            _chkConfigureViews = new CheckBox { Text = "📊 Entity Views — Configure public view grid columns", Checked = true, AutoSize = true, Margin = new Padding(0, 2, 0, 8), Font = new Font("Segoe UI", 9F, FontStyle.Regular), ForeColor = Color.FromArgb(30, 41, 59) };
+            _chkAddToSiteMap = new CheckBox { Text = "🗺️ App SiteMap Navigation — Inject dedicated navigation zone", Checked = true, AutoSize = true, Margin = new Padding(0, 2, 0, 8), Font = new Font("Segoe UI", 9F, FontStyle.Regular), ForeColor = Color.FromArgb(30, 41, 59) };
+            _chkGenerateClientScript = new CheckBox { Text = "📜 Client Script Logic — Deploy JavaScript form web resources", Checked = true, AutoSize = true, Margin = new Padding(0, 2, 0, 4), Font = new Font("Segoe UI", 9F, FontStyle.Regular), ForeColor = Color.FromArgb(30, 41, 59) };
+
+            flowOpts.Controls.AddRange(new Control[] { _chkArrangeForm, _chkConfigureViews, _chkAddToSiteMap, _chkGenerateClientScript });
+            optBody.Controls.Add(flowOpts);
+
+            // --- Card 3: Deployment & Maintenance Actions ---
+            Panel actBody;
+            var actCard = CreateCard("🚀 Solution Deployment & Cleanup", null, out actBody);
+            actCard.Dock = DockStyle.Top;
+            actCard.Height = 104;
+
+            var pnlActRow = new FlowLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                FlowDirection = FlowDirection.LeftToRight,
+                Padding = new Padding(14, 14, 14, 10),
+                BackColor = Color.White
+            };
+
             _btnDeployFromSchema = new Button
             {
-                Text = "Confirm & Deploy to Dataverse",
-                Dock = DockStyle.Right,
-                Width = 240,
-                BackColor = Color.FromArgb(0, 120, 212),
+                Text = "🚀 Confirm & Deploy to Dataverse",
+                Width = 260,
+                Height = 36,
+                BackColor = ColPrimary,
                 ForeColor = Color.White,
-                Font = new Font("Segoe UI", 9.5F, FontStyle.Bold),
-                Enabled = false
+                FlatStyle = FlatStyle.Flat,
+                Font = new Font("Segoe UI", 9.25F, FontStyle.Bold),
+                Cursor = Cursors.Hand,
+                Enabled = false,
+                Margin = new Padding(0, 0, 12, 0)
             };
+            _btnDeployFromSchema.FlatAppearance.BorderSize = 0;
             _btnDeployFromSchema.Click += (s, e) => StartDeployment();
 
             _btnCleanFromSchema = new Button
             {
-                Text = "🗑️ Clean Solution Components",
-                Dock = DockStyle.Right,
-                Width = 230,
-                BackColor = Color.FromArgb(216, 59, 1),
-                ForeColor = Color.White,
-                Font = new Font("Segoe UI", 9.5F, FontStyle.Bold),
+                Text = "🗑️ Clean / Wipe Solution Components",
+                Width = 250,
+                Height = 36,
+                BackColor = Color.White,
+                ForeColor = ColDanger,
+                FlatStyle = FlatStyle.Flat,
+                Font = new Font("Segoe UI", 9F, FontStyle.Bold),
                 Cursor = Cursors.Hand
             };
+            _btnCleanFromSchema.FlatAppearance.BorderColor = ColDanger;
             _btnCleanFromSchema.Click += (s, e) => StartSolutionCleanup();
 
-            pnlBottom.Controls.Add(_btnCleanFromSchema);
-            pnlBottom.Controls.Add(_btnDeployFromSchema);
+            pnlActRow.Controls.Add(_btnDeployFromSchema);
+            pnlActRow.Controls.Add(_btnCleanFromSchema);
+            actBody.Controls.Add(pnlActRow);
 
-            _tabSchema.Controls.Add(split);
-            _tabSchema.Controls.Add(pnlBottom);
-            _tabSchema.Controls.Add(pnlAdvanced);
-            _tabSchema.Controls.Add(pnlTop);
+            flowStack.Controls.Add(metaCard, 0, 0);
+            flowStack.Controls.Add(optCard, 0, 1);
+            flowStack.Controls.Add(actCard, 0, 2);
+
+            _pnlViewSettings.Controls.Add(flowStack);
         }
 
         #region AI Copilot Panel & Visual Diff
 
         private Control SetupCopilotPanel()
         {
-            var gbCopilot = new GroupBox
-            {
-                Text = " 💬 AI Copilot — Modify Solution & Form Layout ",
-                Dock = DockStyle.Fill,
-                Padding = new Padding(8),
-                BackColor = Color.White,
-                Font = new Font("Segoe UI", 9F, FontStyle.Bold)
-            };
-
-            var pnlTop = new Panel { Dock = DockStyle.Top, Height = 62, Padding = new Padding(0, 0, 0, 4) };
-
-            var pnlRow1 = new Panel { Dock = DockStyle.Top, Height = 28 };
-            var lblTable = new Label
-            {
-                Text = "🎯 Target Table:",
-                AutoSize = true,
-                Dock = DockStyle.Left,
-                Font = new Font("Segoe UI", 8.5F, FontStyle.Bold),
-                ForeColor = Color.FromArgb(0, 90, 158),
-                Padding = new Padding(0, 4, 8, 0)
-            };
-
+            // Target Table Dropdown Pill (placed cleanly in the Copilot Card header!)
             _clbTargetTables = new CheckedListBox
             {
                 CheckOnClick = true,
                 BorderStyle = BorderStyle.None,
                 Font = new Font("Segoe UI", 9F, FontStyle.Regular),
-                Width = 340,
-                Height = 160
+                Width = 320,
+                Height = 180
             };
             _clbTargetTables.ItemCheck += ClbTargetTables_ItemCheck;
 
@@ -614,8 +1099,8 @@ namespace DataverseAI.TextToSolution
                 Margin = Padding.Empty,
                 Padding = Padding.Empty,
                 AutoSize = false,
-                Width = 340,
-                Height = 160
+                Width = 320,
+                Height = 180
             };
 
             _popupTargetTable = new ToolStripDropDown
@@ -626,123 +1111,64 @@ namespace DataverseAI.TextToSolution
             };
             _popupTargetTable.Items.Add(host);
 
+            var pnlTargetHost = new Panel { Width = 300, Padding = new Padding(0, 4, 0, 4), BackColor = ColHeaderBg };
             _btnTargetTableDropdown = new Button
             {
                 Text = "🎯 Select Target Table...  ▼",
-                Width = 340,
-                Dock = DockStyle.Left,
-                Font = new Font("Segoe UI", 8.5F, FontStyle.Regular),
+                Dock = DockStyle.Fill,
+                Font = new Font("Segoe UI", 8.5F, FontStyle.Bold),
+                ForeColor = ColPrimary,
                 BackColor = Color.White,
-                FlatStyle = FlatStyle.Standard,
+                FlatStyle = FlatStyle.Flat,
                 TextAlign = ContentAlignment.MiddleLeft,
+                Padding = new Padding(6, 0, 6, 0),
                 Cursor = Cursors.Hand
             };
+            _btnTargetTableDropdown.FlatAppearance.BorderColor = ColCardBorder;
             _btnTargetTableDropdown.Click += (s, e) =>
             {
-                if (_popupTargetTable.Visible)
-                {
-                    _popupTargetTable.Close();
-                }
-                else
-                {
-                    _popupTargetTable.Show(_btnTargetTableDropdown, 0, _btnTargetTableDropdown.Height);
-                }
+                if (_popupTargetTable.Visible) _popupTargetTable.Close();
+                else _popupTargetTable.Show(_btnTargetTableDropdown, 0, _btnTargetTableDropdown.Height);
             };
+            pnlTargetHost.Controls.Add(_btnTargetTableDropdown);
 
-            _lblScopeSummary = new Label
+            Panel copilotBody;
+            var copilotCard = CreateCard("💬 AI Copilot — Surgical Table Modifications", pnlTargetHost, out copilotBody);
+
+            // Compact Scopes Strip
+            var pnlScopes = new FlowLayoutPanel
             {
-                Text = "Target: [None] | Active Scopes: Main Form",
-                Dock = DockStyle.Fill,
-                TextAlign = ContentAlignment.MiddleRight,
-                Font = new Font("Segoe UI", 8.5F, FontStyle.Regular),
-                ForeColor = Color.FromArgb(0, 90, 158)
-            };
-
-            pnlRow1.Controls.Add(_lblScopeSummary);
-            pnlRow1.Controls.Add(_btnTargetTableDropdown);
-            pnlRow1.Controls.Add(lblTable);
-
-            var pnlRow2 = new FlowLayoutPanel
-            {
-                Dock = DockStyle.Bottom,
-                Height = 28,
+                Dock = DockStyle.Top,
+                Height = 32,
                 FlowDirection = FlowDirection.LeftToRight,
                 WrapContents = false,
-                Padding = new Padding(0, 2, 0, 0)
+                BackColor = Color.FromArgb(248, 250, 252),
+                Padding = new Padding(10, 5, 10, 4)
+            };
+            pnlScopes.Paint += (s, e) =>
+            {
+                using (var pen = new Pen(ColCardBorder))
+                    e.Graphics.DrawLine(pen, 0, pnlScopes.Height - 1, pnlScopes.Width, pnlScopes.Height - 1);
             };
 
-            var lblScopes = new Label
+            pnlScopes.Controls.Add(new Label
             {
                 Text = "Scopes:",
                 AutoSize = true,
-                Font = new Font("Segoe UI", 8.5F, FontStyle.Bold),
-                ForeColor = Color.FromArgb(80, 80, 80),
-                Margin = new Padding(0, 4, 8, 0)
-            };
+                Font = new Font("Segoe UI", 8.25F, FontStyle.Bold),
+                ForeColor = ColMuted,
+                Margin = new Padding(0, 3, 8, 0)
+            });
 
-            _chkScopeMainForm = new CheckBox
-            {
-                Text = "Main Form",
-                Checked = true,
-                AutoSize = true,
-                Font = new Font("Segoe UI", 8.5F, FontStyle.Regular),
-                Margin = new Padding(0, 3, 12, 0)
-            };
-            _chkScopeMainForm.CheckedChanged += (s, e) => UpdateScopeSummary();
+            _chkScopeMainForm = CreateScopeCheckBox("Main Form", true);
+            _chkScopeViews = CreateScopeCheckBox("Views", false);
+            _chkScopeOtherForms = CreateScopeCheckBox("Other Forms", false);
+            _chkScopeMetadata = CreateScopeCheckBox("Metadata", false);
+            _chkScopeFormulas = CreateScopeCheckBox("Formulas", false);
+            _chkScopeJavaScript = CreateScopeCheckBox("JavaScript", false);
 
-            _chkScopeViews = new CheckBox
+            pnlScopes.Controls.AddRange(new Control[]
             {
-                Text = "Views",
-                Checked = false,
-                AutoSize = true,
-                Font = new Font("Segoe UI", 8.5F, FontStyle.Regular),
-                Margin = new Padding(0, 3, 12, 0)
-            };
-            _chkScopeViews.CheckedChanged += (s, e) => UpdateScopeSummary();
-
-            _chkScopeOtherForms = new CheckBox
-            {
-                Text = "Other Forms",
-                Checked = false,
-                AutoSize = true,
-                Font = new Font("Segoe UI", 8.5F, FontStyle.Regular),
-                Margin = new Padding(0, 3, 12, 0)
-            };
-            _chkScopeOtherForms.CheckedChanged += (s, e) => UpdateScopeSummary();
-
-            _chkScopeMetadata = new CheckBox
-            {
-                Text = "Metadata",
-                Checked = false,
-                AutoSize = true,
-                Font = new Font("Segoe UI", 8.5F, FontStyle.Regular),
-                Margin = new Padding(0, 3, 12, 0)
-            };
-            _chkScopeMetadata.CheckedChanged += (s, e) => UpdateScopeSummary();
-
-            _chkScopeFormulas = new CheckBox
-            {
-                Text = "Formulas",
-                Checked = false,
-                AutoSize = true,
-                Font = new Font("Segoe UI", 8.5F, FontStyle.Regular),
-                Margin = new Padding(0, 3, 12, 0)
-            };
-            _chkScopeFormulas.CheckedChanged += (s, e) => UpdateScopeSummary();
-
-            _chkScopeJavaScript = new CheckBox
-            {
-                Text = "JavaScript",
-                Checked = false,
-                AutoSize = true,
-                Font = new Font("Segoe UI", 8.5F, FontStyle.Regular),
-                Margin = new Padding(0, 3, 12, 0)
-            };
-            _chkScopeJavaScript.CheckedChanged += (s, e) => UpdateScopeSummary();
-
-            pnlRow2.Controls.AddRange(new Control[]
-            {
-                lblScopes,
                 _chkScopeMainForm,
                 _chkScopeViews,
                 _chkScopeOtherForms,
@@ -751,20 +1177,26 @@ namespace DataverseAI.TextToSolution
                 _chkScopeJavaScript
             });
 
-            pnlTop.Controls.Add(pnlRow2);
-            pnlTop.Controls.Add(pnlRow1);
-
+            // Spacious Prompt Input Box
+            var pnlPromptWrap = new Panel
+            {
+                Dock = DockStyle.Fill,
+                Padding = new Padding(10, 8, 10, 6),
+                BackColor = Color.White
+            };
             _txtCopilotPrompt = new TextBox
             {
                 Multiline = true,
                 ScrollBars = ScrollBars.Vertical,
                 Dock = DockStyle.Fill,
+                BorderStyle = BorderStyle.FixedSingle,
                 Font = new Font("Segoe UI", 9.5F, FontStyle.Regular),
-                Text = "Describe your desired modifications (e.g., 'Place Code, Name, and Status side-by-side in a new 3-column section called General Info...')"
+                Text = "Describe changes for the selected table (layout, views, filters, Business Rules, or JS events) — press Ctrl+Enter to plan..."
             };
             _txtCopilotPrompt.GotFocus += (s, e) =>
             {
-                if (_txtCopilotPrompt.Text.StartsWith("Describe your desired modifications")) _txtCopilotPrompt.Text = "";
+                if (_txtCopilotPrompt.Text.StartsWith("Describe changes") || _txtCopilotPrompt.Text.StartsWith("Describe your desired"))
+                    _txtCopilotPrompt.Text = "";
             };
             _txtCopilotPrompt.KeyDown += (s, e) =>
             {
@@ -775,76 +1207,120 @@ namespace DataverseAI.TextToSolution
                     BtnApplyCopilot_Click(_btnApplyCopilot, EventArgs.Empty);
                 }
             };
+            pnlPromptWrap.Controls.Add(_txtCopilotPrompt);
 
-            var pnlBottom = new Panel { Dock = DockStyle.Bottom, Height = 64, Padding = new Padding(0, 4, 0, 0) };
-
-            var flowChips = new FlowLayoutPanel
+            // Clean Action Footer (replaces the 6 overflowing chips with a tidy dropdown!)
+            var pnlFooter = new Panel
             {
-                Dock = DockStyle.Top,
-                Height = 28,
-                FlowDirection = FlowDirection.LeftToRight,
-                WrapContents = false
+                Dock = DockStyle.Bottom,
+                Height = 42,
+                Padding = new Padding(10, 4, 10, 8),
+                BackColor = Color.White
             };
 
-            flowChips.Controls.AddRange(new Control[]
-            {
-                CreateChipButton("📐 3-Col Layout", "Create a 3-column section and place fields side by side: "),
-                CreateChipButton("➕ Add Section", "Add a new section called "),
-                CreateChipButton("🔄 Move Field", "Move field to section "),
-                CreateChipButton("⚡ Business Rule", "When field equals value, show/hide or lock field: "),
-                CreateChipButton("👁️ Filter View", "In the public view, add column at position 2 and filter where "),
-                CreateChipButton("❌ Remove Field", "Remove field from form: ")
-            });
+            _cmsQuickPrompts = new ContextMenuStrip();
+            AddQuickPromptItem("📐 3-Column Section Layout", "Create a 3-column section and place fields side by side: ");
+            AddQuickPromptItem("➕ Add New Section", "Add a new section called ");
+            AddQuickPromptItem("🔄 Move Field to Section", "Move field to section ");
+            AddQuickPromptItem("⚡ Native Business Rule (IF / THEN)", "Create a native Business Rule where if field equals value, show/hide or lock field: ");
+            AddQuickPromptItem("👁️ Add / Filter View Column", "In the public view, place column at position 2 and filter where ");
+            AddQuickPromptItem("🧹 Unbind Form Event / Remove JS", "Unbind onload/onchange event handler and remove JS function: ");
+            AddQuickPromptItem("❌ Remove Field from Form", "Remove field from form: ");
 
-            var pnlActionRow = new Panel { Dock = DockStyle.Bottom, Height = 32 };
+            var btnQuickPrompt = new Button
+            {
+                Text = "⚡ Quick Prompt ▾",
+                Dock = DockStyle.Left,
+                Width = 128,
+                BackColor = Color.FromArgb(248, 250, 252),
+                ForeColor = Color.FromArgb(51, 65, 85),
+                FlatStyle = FlatStyle.Flat,
+                Font = new Font("Segoe UI", 8.25F, FontStyle.Bold),
+                Cursor = Cursors.Hand
+            };
+            btnQuickPrompt.FlatAppearance.BorderColor = ColCardBorder;
+            btnQuickPrompt.Click += (s, e) => _cmsQuickPrompts.Show(btnQuickPrompt, 0, btnQuickPrompt.Height);
+
             _lblCopilotStatus = new Label
             {
-                Text = "Ready. Select a target table and enter instructions.",
+                Text = "Ready.",
                 Dock = DockStyle.Fill,
                 TextAlign = ContentAlignment.MiddleLeft,
-                Font = new Font("Segoe UI", 8.5F, FontStyle.Italic),
-                ForeColor = Color.Gray
+                Padding = new Padding(10, 0, 8, 0),
+                Font = new Font("Segoe UI", 8.25F, FontStyle.Italic),
+                ForeColor = ColMuted
             };
 
             _btnCopilotHistory = new Button
             {
-                Text = "🕒 History / Undo",
+                Text = "🕒 Undo / History",
                 Dock = DockStyle.Right,
-                Width = 135,
-                BackColor = Color.FromArgb(111, 66, 193),
-                ForeColor = Color.White,
+                Width = 124,
+                BackColor = Color.White,
+                ForeColor = ColPurple,
+                FlatStyle = FlatStyle.Flat,
                 Font = new Font("Segoe UI", 8.5F, FontStyle.Bold),
                 Cursor = Cursors.Hand
             };
+            _btnCopilotHistory.FlatAppearance.BorderColor = ColPurple;
             _btnCopilotHistory.Click += (s, e) => OpenVersionHistoryDialog();
 
-            var pnlBtnSpacer = new Panel { Dock = DockStyle.Right, Width = 6 };
+            var pnlBtnSpacer = new Panel { Dock = DockStyle.Right, Width = 8 };
 
             _btnApplyCopilot = new Button
             {
                 Text = "✨ Plan & Preview Changes",
                 Dock = DockStyle.Right,
-                Width = 215,
-                BackColor = Color.FromArgb(0, 120, 212),
+                Width = 195,
+                BackColor = ColPrimary,
                 ForeColor = Color.White,
-                Font = new Font("Segoe UI", 9F, FontStyle.Bold),
+                FlatStyle = FlatStyle.Flat,
+                Font = new Font("Segoe UI", 8.75F, FontStyle.Bold),
                 Cursor = Cursors.Hand
             };
+            _btnApplyCopilot.FlatAppearance.BorderSize = 0;
             _btnApplyCopilot.Click += BtnApplyCopilot_Click;
 
-            pnlActionRow.Controls.Add(_lblCopilotStatus);
-            pnlActionRow.Controls.Add(_btnCopilotHistory);
-            pnlActionRow.Controls.Add(pnlBtnSpacer);
-            pnlActionRow.Controls.Add(_btnApplyCopilot);
+            pnlFooter.Controls.Add(_lblCopilotStatus);
+            pnlFooter.Controls.Add(btnQuickPrompt);
+            pnlFooter.Controls.Add(_btnCopilotHistory);
+            pnlFooter.Controls.Add(pnlBtnSpacer);
+            pnlFooter.Controls.Add(_btnApplyCopilot);
 
-            pnlBottom.Controls.Add(pnlActionRow);
-            pnlBottom.Controls.Add(flowChips);
+            copilotBody.Controls.Add(pnlPromptWrap);
+            copilotBody.Controls.Add(pnlFooter);
+            copilotBody.Controls.Add(pnlScopes);
 
-            gbCopilot.Controls.Add(_txtCopilotPrompt);
-            gbCopilot.Controls.Add(pnlBottom);
-            gbCopilot.Controls.Add(pnlTop);
+            return copilotCard;
+        }
 
-            return gbCopilot;
+        private CheckBox CreateScopeCheckBox(string text, bool isChecked)
+        {
+            var chk = new CheckBox
+            {
+                Text = text,
+                Checked = isChecked,
+                AutoSize = true,
+                Font = new Font("Segoe UI", 8.25F, FontStyle.Regular),
+                ForeColor = Color.FromArgb(51, 65, 85),
+                Margin = new Padding(0, 2, 10, 0)
+            };
+            chk.CheckedChanged += (s, e) => UpdateScopeSummary();
+            return chk;
+        }
+
+        private void AddQuickPromptItem(string title, string templateText)
+        {
+            var item = new ToolStripMenuItem(title);
+            item.Click += (s, e) =>
+            {
+                if (_txtCopilotPrompt.Text.StartsWith("Describe changes") || _txtCopilotPrompt.Text.StartsWith("Describe your desired"))
+                    _txtCopilotPrompt.Text = "";
+                _txtCopilotPrompt.AppendText(templateText);
+                _txtCopilotPrompt.Focus();
+                _txtCopilotPrompt.SelectionStart = _txtCopilotPrompt.Text.Length;
+            };
+            _cmsQuickPrompts.Items.Add(item);
         }
 
         private void UpdateScopeSummary()
@@ -885,6 +1361,19 @@ namespace DataverseAI.TextToSolution
                     _focusedTable = selected;
                     _btnTargetTableDropdown.Text = string.Format("🎯 {0} ({1})  ▼", selected.DisplayName, selected.SchemaName);
                     UpdateScopeSummary();
+                    // Sync Solution Explorer selection & Live Table Inspector previews
+                    if (_treeSchema != null && _treeSchema.Nodes.Count > 0)
+                    {
+                        foreach (TreeNode tNode in _treeSchema.Nodes[0].Nodes)
+                        {
+                            var tp = tNode.Tag as TablePlan;
+                            if (tp != null && string.Equals(tp.SchemaName, selected.SchemaName, StringComparison.OrdinalIgnoreCase))
+                            {
+                                _treeSchema.SelectedNode = tNode;
+                                break;
+                            }
+                        }
+                    }
                     this.BeginInvoke(new Action(() => _popupTargetTable.Close()));
                 }
             }
@@ -1339,7 +1828,9 @@ namespace DataverseAI.TextToSolution
             }
 
             string prompt = (_txtCopilotPrompt != null) ? _txtCopilotPrompt.Text.Trim() : "";
-            if (string.IsNullOrWhiteSpace(prompt) || prompt.StartsWith("Describe your desired modifications"))
+            if (string.IsNullOrWhiteSpace(prompt) ||
+                prompt.StartsWith("Describe changes") ||
+                prompt.StartsWith("Describe your desired modifications"))
             {
                 MessageBox.Show("Please enter an instruction describing the modifications you want to make.", "Instruction Required", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
@@ -1917,34 +2408,100 @@ namespace DataverseAI.TextToSolution
 
         private void SetupLogsTab()
         {
-            var pnlTop = new Panel { Dock = DockStyle.Top, Height = 75, Padding = new Padding(12), BackColor = Color.White };
-            _lblLogStatus = new Label { Text = "Deployment Status: Idle", Font = new Font("Segoe UI", 10F, FontStyle.Bold), Dock = DockStyle.Top, Height = 22 };
-            _progressBar = new ProgressBar { Dock = DockStyle.Bottom, Height = 24, Minimum = 0, Maximum = 100, Value = 0 };
-            pnlTop.Controls.Add(_lblLogStatus);
-            pnlTop.Controls.Add(_progressBar);
+            _pnlViewLogs.Padding = new Padding(14);
+
+            var pnlLogButtons = new FlowLayoutPanel
+            {
+                AutoSize = true,
+                FlowDirection = FlowDirection.LeftToRight,
+                WrapContents = false,
+                Padding = new Padding(0, 5, 0, 0),
+                BackColor = ColHeaderBg
+            };
+
+            _btnCopyLogs = new Button
+            {
+                Text = "📋 Copy Logs",
+                Width = 96,
+                Height = 25,
+                BackColor = Color.White,
+                ForeColor = Color.FromArgb(51, 65, 85),
+                FlatStyle = FlatStyle.Flat,
+                Font = new Font("Segoe UI", 8.25F, FontStyle.Regular),
+                Cursor = Cursors.Hand,
+                Margin = new Padding(0, 0, 6, 0)
+            };
+            _btnCopyLogs.FlatAppearance.BorderColor = ColCardBorder;
+            _btnCopyLogs.Click += (s, e) => { if (!string.IsNullOrEmpty(_rtbLogs.Text)) Clipboard.SetText(_rtbLogs.Text); };
+
+            _btnClearLogs = new Button
+            {
+                Text = "🧹 Clear",
+                Width = 76,
+                Height = 25,
+                BackColor = Color.White,
+                ForeColor = Color.FromArgb(51, 65, 85),
+                FlatStyle = FlatStyle.Flat,
+                Font = new Font("Segoe UI", 8.25F, FontStyle.Regular),
+                Cursor = Cursors.Hand,
+                Margin = new Padding(0)
+            };
+            _btnClearLogs.FlatAppearance.BorderColor = ColCardBorder;
+            _btnClearLogs.Click += (s, e) => _rtbLogs.Clear();
+
+            pnlLogButtons.Controls.Add(_btnCopyLogs);
+            pnlLogButtons.Controls.Add(_btnClearLogs);
+
+            Panel logsBody;
+            var logsCard = CreateCard("📜 Deployment Activity & Live Console Logs", pnlLogButtons, out logsBody);
+
+            var pnlProgressWrap = new Panel
+            {
+                Dock = DockStyle.Top,
+                Height = 58,
+                Padding = new Padding(12, 8, 12, 10),
+                BackColor = Color.White
+            };
+            pnlProgressWrap.Paint += (s, e) =>
+            {
+                using (var pen = new Pen(ColCardBorder))
+                    e.Graphics.DrawLine(pen, 0, pnlProgressWrap.Height - 1, pnlProgressWrap.Width, pnlProgressWrap.Height - 1);
+            };
+
+            _lblLogStatus = new Label
+            {
+                Text = "Deployment Status: Idle",
+                Font = new Font("Segoe UI", 9F, FontStyle.Bold),
+                ForeColor = Color.FromArgb(30, 41, 59),
+                Dock = DockStyle.Top,
+                Height = 20
+            };
+            _progressBar = new ProgressBar
+            {
+                Dock = DockStyle.Bottom,
+                Height = 14,
+                Minimum = 0,
+                Maximum = 100,
+                Value = 0
+            };
+            pnlProgressWrap.Controls.Add(_lblLogStatus);
+            pnlProgressWrap.Controls.Add(_progressBar);
 
             _rtbLogs = new RichTextBox
             {
                 Dock = DockStyle.Fill,
                 ReadOnly = true,
-                BackColor = Color.FromArgb(30, 30, 30),
-                ForeColor = Color.FromArgb(240, 240, 240),
+                BackColor = Color.FromArgb(24, 28, 36),
+                ForeColor = Color.FromArgb(236, 240, 246),
                 Font = new Font("Consolas", 9.5F),
                 BorderStyle = BorderStyle.None
             };
+            var pnlConsolePad = new Panel { Dock = DockStyle.Fill, Padding = new Padding(10), BackColor = Color.FromArgb(24, 28, 36) };
+            pnlConsolePad.Controls.Add(_rtbLogs);
 
-            var pnlBottom = new Panel { Dock = DockStyle.Bottom, Height = 40, Padding = new Padding(10, 6, 10, 6), BackColor = Color.White };
-            _btnCopyLogs = new Button { Text = "Copy Logs", Dock = DockStyle.Right, Width = 100, BackColor = Color.WhiteSmoke };
-            _btnCopyLogs.Click += (s, e) => { if (!string.IsNullOrEmpty(_rtbLogs.Text)) Clipboard.SetText(_rtbLogs.Text); };
-
-            _btnClearLogs = new Button { Text = "Clear Logs", Dock = DockStyle.Right, Width = 100, BackColor = Color.WhiteSmoke, Margin = new Padding(0, 0, 10, 0) };
-            _btnClearLogs.Click += (s, e) => _rtbLogs.Clear();
-
-            pnlBottom.Controls.AddRange(new Control[] { _btnCopyLogs, _btnClearLogs });
-
-            _tabLogs.Controls.Add(_rtbLogs);
-            _tabLogs.Controls.Add(pnlBottom);
-            _tabLogs.Controls.Add(pnlTop);
+            logsBody.Controls.Add(pnlConsolePad);
+            logsBody.Controls.Add(pnlProgressWrap);
+            _pnlViewLogs.Controls.Add(logsCard);
         }
 
         #endregion
@@ -1984,18 +2541,43 @@ namespace DataverseAI.TextToSolution
 
             if (this.ConnectionDetail != null)
             {
-                _tslConnectionStatus.Text = string.Format("Connected: {0} ({1}) | Solution Version: {2}", 
-                    this.ConnectionDetail.OrganizationFriendlyName, 
-                    this.ConnectionDetail.Organization, 
-                    solVersion);
-                _tslConnectionStatus.ForeColor = Color.FromArgb(16, 124, 65); // Green
+                string orgLabel = !string.IsNullOrWhiteSpace(this.ConnectionDetail.OrganizationFriendlyName)
+                    ? this.ConnectionDetail.OrganizationFriendlyName
+                    : this.ConnectionDetail.Organization;
+                _tslConnectionStatus.Text = string.Format("● Connected: {0}", orgLabel);
+                _tslConnectionStatus.ForeColor = ColSuccess;
                 if (_tsbLoadSolution != null) _tsbLoadSolution.Enabled = (_tscSolutions != null && _tscSolutions.SelectedItem != null);
             }
             else
             {
-                _tslConnectionStatus.Text = string.Format("Not connected to Dataverse | Solution Version: {0}", solVersion);
-                _tslConnectionStatus.ForeColor = Color.Red;
+                _tslConnectionStatus.Text = "● Not connected";
+                _tslConnectionStatus.ForeColor = ColDanger;
                 if (_tsbLoadSolution != null) _tsbLoadSolution.Enabled = false;
+            }
+
+            if (_currentPlan != null && _currentPlan.Solution != null)
+            {
+                string solUnique = !string.IsNullOrWhiteSpace(_currentPlan.Solution.UniqueName)
+                    ? _currentPlan.Solution.UniqueName
+                    : _currentPlan.Solution.DisplayName;
+                string pfx = !string.IsNullOrWhiteSpace(_currentPlan.Solution.PublisherPrefix)
+                    ? _currentPlan.Solution.PublisherPrefix
+                    : "dxc";
+                int tblCount = _currentPlan.Tables != null ? _currentPlan.Tables.Count : 0;
+
+                if (_lblSidebarSolution != null)
+                {
+                    _lblSidebarSolution.Text = string.Format("{0}\nv{1} • {2} ({3} tables)", solUnique, solVersion, pfx, tblCount);
+                }
+                if (_lblExplorerSolution != null)
+                {
+                    _lblExplorerSolution.Text = string.Format("{0}  v{1}", solUnique, solVersion);
+                }
+            }
+            else
+            {
+                if (_lblSidebarSolution != null) _lblSidebarSolution.Text = "None loaded";
+                if (_lblExplorerSolution != null) _lblExplorerSolution.Text = "";
             }
         }
 
@@ -2055,7 +2637,7 @@ namespace DataverseAI.TextToSolution
 
             string solUniqueName = selected.UniqueName;
 
-            _tabControl.SelectedTab = _tabLogs;
+            SwitchMainView("logs");
             _lblLogStatus.Text = string.Format("Reverse-engineering solution '{0}' ({1}) from Dataverse...", selected.FriendlyName, selected.UniqueName);
             _progressBar.Value = 0;
             _rtbLogs.Clear();
@@ -2147,7 +2729,7 @@ namespace DataverseAI.TextToSolution
                         _currentPlan = plan;
                         _isLiveSolutionLoaded = true;
                         RenderSchemaPlan(plan);
-                        _tabControl.SelectedTab = _tabSchema;
+                        SwitchMainView("workspace");
 
                         _tsbDeploy.Enabled = true;
                         _btnDeployFromSchema.Enabled = true;
@@ -2303,7 +2885,7 @@ namespace DataverseAI.TextToSolution
                 _btnDeployFromSchema.Enabled = true;
                 _tsbExportJson.Enabled = true;
 
-                _tabControl.SelectedTab = _tabSchema;
+                SwitchMainView("workspace");
                 _lblChatStatus.Text = "Schema generated! Review items and click Deploy.";
             }
             catch (Exception ex)
@@ -2617,7 +3199,7 @@ namespace DataverseAI.TextToSolution
             var confirm = MessageBox.Show(confirmPrompt, "Confirm Deployment", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
             if (confirm != DialogResult.Yes) return;
 
-            _tabControl.SelectedTab = _tabLogs;
+            SwitchMainView("logs");
             _lblLogStatus.Text = "Deployment in progress...";
             _progressBar.Value = 0;
             _rtbLogs.Clear();
@@ -2767,7 +3349,7 @@ namespace DataverseAI.TextToSolution
                 string targetSol = dlg.SolutionUniqueName;
                 string targetPfx = dlg.PublisherPrefix;
 
-                _tabControl.SelectedTab = _tabLogs;
+                SwitchMainView("logs");
                 _lblLogStatus.Text = string.Format("Cleaning solution '{0}' and all '{1}_*' components...", targetSol, targetPfx);
                 _progressBar.Value = 0;
                 _rtbLogs.Clear();
@@ -2878,12 +3460,12 @@ namespace DataverseAI.TextToSolution
             OpenSettingsDialog();
         }
 
-        private void OpenVersionHistoryDialog()
+        private void OpenVersionHistoryDialog(string preselectCommitId = null)
         {
             if (_currentPlan == null)
             {
                 MessageBox.Show(
-                    "Please load an existing solution from Dataverse or generate a solution schema first so Version History knows which solution to inspect.",
+                    "Please load an existing solution from Dataverse, generate a schema, or import a version snapshot first so Version History knows which solution to inspect.",
                     "No Solution Loaded",
                     MessageBoxButtons.OK,
                     MessageBoxIcon.Information);
@@ -2894,7 +3476,8 @@ namespace DataverseAI.TextToSolution
                 this.Service,
                 _currentPlan,
                 _focusedTable,
-                (msg, lvl) => AppendLogEntry(new DeploymentLogEntry { Message = msg, Level = lvl })))
+                (msg, lvl) => AppendLogEntry(new DeploymentLogEntry { Message = msg, Level = lvl }),
+                preselectCommitId))
             {
                 dlg.ShowDialog(this);
                 if (dlg.WasStateRestored)
@@ -2909,10 +3492,10 @@ namespace DataverseAI.TextToSolution
                     }
                     if (_lblCopilotStatus != null)
                     {
-                        _lblCopilotStatus.Text = "⏪ Restored solution/table state from Git Version History!";
+                        _lblCopilotStatus.Text = "⏪ Deployed / restored version from Solution Version History!";
                         _lblCopilotStatus.ForeColor = Color.FromArgb(16, 124, 65);
                     }
-                    AppendChatMessage("Git Rollback Engine", "⏪ Successfully restored state from Version History and synchronized in-memory architecture & live Dataverse XML.");
+                    AppendChatMessage("Version Control", "⏪ Successfully deployed/restored version from History and synchronized live Dataverse Form XML, Views, WebResources & Business Rules.");
                 }
             }
         }
@@ -2948,26 +3531,104 @@ namespace DataverseAI.TextToSolution
 
         private void TsbImportJson_Click(object sender, EventArgs e)
         {
-            using (var ofd = new OpenFileDialog { Filter = "JSON Files (*.json)|*.json" })
+            using (var ofd = new OpenFileDialog
             {
-                if (ofd.ShowDialog() == DialogResult.OK)
+                Title = "Import Version Snapshot (*.dvsnap.json) or Solution Schema (*.json)",
+                Filter = "Version Snapshots & Schemas (*.dvsnap.json;*.json)|*.dvsnap.json;*.json|All Files (*.*)|*.*"
+            })
+            {
+                if (ofd.ShowDialog(this) != DialogResult.OK) return;
+
+                try
                 {
-                    try
+                    string json = File.ReadAllText(ofd.FileName, System.Text.Encoding.UTF8);
+
+                    // 1. Check if this file is an exported Version Snapshot Package (*.dvsnap.json)
+                    ExportedVersionPackage pkg;
+                    if (SolutionHistoryService.TryReadExportedVersionPackage(json, out pkg) && pkg != null)
                     {
-                        string json = File.ReadAllText(ofd.FileName);
-                        var plan = SchemaJsonParser.Parse(json);
-                        _currentPlan = plan;
-                        RenderSchemaPlan(plan);
-                        _tsbDeploy.Enabled = true;
-                        _btnDeployFromSchema.Enabled = true;
-                        _tsbExportJson.Enabled = true;
-                        _tabControl.SelectedTab = _tabSchema;
-                        MessageBox.Show("Schema imported successfully!", "Import", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                        // If no solution is currently loaded in Workspace, bootstrap _currentPlan from the package
+                        if (_currentPlan == null && !string.IsNullOrWhiteSpace(pkg.FullSolutionPlanJson))
+                        {
+                            try
+                            {
+                                var parsedPlan = Newtonsoft.Json.JsonConvert.DeserializeObject<SolutionPlan>(pkg.FullSolutionPlanJson);
+                                if (parsedPlan != null)
+                                {
+                                    _currentPlan = parsedPlan;
+                                    RenderSchemaPlan(_currentPlan);
+                                    _tsbDeploy.Enabled = true;
+                                    _btnDeployFromSchema.Enabled = true;
+                                    _tsbExportJson.Enabled = true;
+                                    SwitchMainView("workspace");
+                                }
+                            }
+                            catch { }
+                        }
+
+                        if (_currentPlan == null)
+                        {
+                            _currentPlan = new SolutionPlan
+                            {
+                                Solution = new SolutionMetadataPlan
+                                {
+                                    UniqueName = !string.IsNullOrWhiteSpace(pkg.SolutionUniqueName) ? pkg.SolutionUniqueName : "ImportedSolution",
+                                    DisplayName = !string.IsNullOrWhiteSpace(pkg.SolutionDisplayName) ? pkg.SolutionDisplayName : "Imported Solution",
+                                    PublisherPrefix = !string.IsNullOrWhiteSpace(pkg.PublisherPrefix) ? pkg.PublisherPrefix : "dxc",
+                                    Version = "1.0.0.0"
+                                },
+                                Tables = new List<TablePlan>()
+                            };
+                            if (pkg.Snapshot != null && !string.IsNullOrWhiteSpace(pkg.Snapshot.TableLogicalName))
+                            {
+                                var tbl = new TablePlan
+                                {
+                                    SchemaName = pkg.Snapshot.TableLogicalName,
+                                    DisplayName = !string.IsNullOrWhiteSpace(pkg.Snapshot.TableDisplayName) ? pkg.Snapshot.TableDisplayName : pkg.Snapshot.TableLogicalName
+                                };
+                                SolutionHistoryService.ApplySnapshotToInMemoryTable(tbl, pkg.Snapshot);
+                                _currentPlan.Tables.Add(tbl);
+                            }
+                            RenderSchemaPlan(_currentPlan);
+                            _tsbDeploy.Enabled = true;
+                            _btnDeployFromSchema.Enabled = true;
+                            _tsbExportJson.Enabled = true;
+                            SwitchMainView("workspace");
+                        }
+
+                        string solUnique = (_currentPlan.Solution != null && !string.IsNullOrWhiteSpace(_currentPlan.Solution.UniqueName))
+                            ? _currentPlan.Solution.UniqueName : pkg.SolutionUniqueName;
+                        string solDisp = (_currentPlan.Solution != null && !string.IsNullOrWhiteSpace(_currentPlan.Solution.DisplayName))
+                            ? _currentPlan.Solution.DisplayName : pkg.SolutionDisplayName;
+                        string pfx = (_currentPlan.Solution != null && !string.IsNullOrWhiteSpace(_currentPlan.Solution.PublisherPrefix))
+                            ? _currentPlan.Solution.PublisherPrefix : pkg.PublisherPrefix;
+
+                        var importedCommit = SolutionHistoryService.ImportVersionFromFile(
+                            ofd.FileName,
+                            solUnique,
+                            solDisp,
+                            this.Service,
+                            _currentPlan,
+                            pfx);
+
+                        // Open Version History focused directly on the imported version so the user can inspect diffs & click 'Deploy This Version'
+                        OpenVersionHistoryDialog(importedCommit.CommitId);
+                        return;
                     }
-                    catch (Exception ex)
-                    {
-                        MessageBox.Show("Failed to parse JSON file:\n" + ex.Message, "Import Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
-                    }
+
+                    // 2. Otherwise parse as a standard SolutionPlan Schema JSON
+                    var plan = SchemaJsonParser.Parse(json);
+                    _currentPlan = plan;
+                    RenderSchemaPlan(plan);
+                    _tsbDeploy.Enabled = true;
+                    _btnDeployFromSchema.Enabled = true;
+                    _tsbExportJson.Enabled = true;
+                    SwitchMainView("workspace");
+                    MessageBox.Show("Solution schema imported successfully!", "Import Complete", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                }
+                catch (Exception ex)
+                {
+                    MessageBox.Show("Failed to import file:\n\n" + ex.Message, "Import Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 }
             }
         }

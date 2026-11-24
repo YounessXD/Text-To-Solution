@@ -111,6 +111,8 @@ namespace DataverseAI.TextToSolution.AppCode.Services
         public List<string> ChangeDescriptions { get; set; }
         public TableStateSnapshot BeforeState { get; set; }
         public TableStateSnapshot AfterState { get; set; }
+        public List<TableStateSnapshot> BeforeAllTables { get; set; }
+        public List<TableStateSnapshot> AfterAllTables { get; set; }
         public string FullPlanBeforeJson { get; set; }
         public string FullPlanAfterJson { get; set; }
 
@@ -127,6 +129,8 @@ namespace DataverseAI.TextToSolution.AppCode.Services
             ChangeDescriptions = new List<string>();
             BeforeState = new TableStateSnapshot();
             AfterState = new TableStateSnapshot();
+            BeforeAllTables = new List<TableStateSnapshot>();
+            AfterAllTables = new List<TableStateSnapshot>();
             FullPlanBeforeJson = string.Empty;
             FullPlanAfterJson = string.Empty;
         }
@@ -144,6 +148,48 @@ namespace DataverseAI.TextToSolution.AppCode.Services
                 }
                 return sb.ToString();
             }
+        }
+    }
+
+    /// <summary>
+    /// Portable, self-contained Version Snapshot file format (*.dvsnap.json) used to export a commit/checkpoint
+    /// from History and re-import or deploy it into the same or another Dataverse environment.
+    /// </summary>
+    public class ExportedVersionPackage
+    {
+        public const string CurrentFormatVersion = "DataverseAI.VersionSnapshot.v1";
+
+        public string FormatVersion { get; set; }
+        public DateTime ExportedAtUtc { get; set; }
+        public string SourceCommitId { get; set; }
+        public string SolutionUniqueName { get; set; }
+        public string SolutionDisplayName { get; set; }
+        public string PublisherPrefix { get; set; }
+        public string TargetTableLogicalName { get; set; }
+        public string TargetTableDisplayName { get; set; }
+        public string VersionLabel { get; set; }
+        public string OperationType { get; set; }
+        public List<string> ChangeDescriptions { get; set; }
+        public TableStateSnapshot Snapshot { get; set; }
+        public List<TableStateSnapshot> AllTableSnapshots { get; set; }
+        public string FullSolutionPlanJson { get; set; }
+
+        public ExportedVersionPackage()
+        {
+            FormatVersion = CurrentFormatVersion;
+            ExportedAtUtc = DateTime.UtcNow;
+            SourceCommitId = string.Empty;
+            SolutionUniqueName = string.Empty;
+            SolutionDisplayName = string.Empty;
+            PublisherPrefix = "dxc";
+            TargetTableLogicalName = string.Empty;
+            TargetTableDisplayName = string.Empty;
+            VersionLabel = string.Empty;
+            OperationType = "Exported Version";
+            ChangeDescriptions = new List<string>();
+            Snapshot = new TableStateSnapshot();
+            AllTableSnapshots = new List<TableStateSnapshot>();
+            FullSolutionPlanJson = string.Empty;
         }
     }
 
@@ -449,7 +495,9 @@ namespace DataverseAI.TextToSolution.AppCode.Services
             TableStateSnapshot beforeState,
             TableStateSnapshot afterState,
             string fullPlanBeforeJson = null,
-            string fullPlanAfterJson = null)
+            string fullPlanAfterJson = null,
+            List<TableStateSnapshot> beforeAllTables = null,
+            List<TableStateSnapshot> afterAllTables = null)
         {
             string solKey = !string.IsNullOrWhiteSpace(solutionUniqueName) ? solutionUniqueName.Trim() : "DefaultSolution";
 
@@ -466,6 +514,8 @@ namespace DataverseAI.TextToSolution.AppCode.Services
                 ChangeDescriptions = changeDescriptions != null ? changeDescriptions.ToList() : new List<string>(),
                 BeforeState = beforeState ?? new TableStateSnapshot(),
                 AfterState = afterState ?? new TableStateSnapshot(),
+                BeforeAllTables = beforeAllTables != null ? new List<TableStateSnapshot>(beforeAllTables) : new List<TableStateSnapshot>(),
+                AfterAllTables = afterAllTables != null ? new List<TableStateSnapshot>(afterAllTables) : new List<TableStateSnapshot>(),
                 FullPlanBeforeJson = fullPlanBeforeJson ?? string.Empty,
                 FullPlanAfterJson = fullPlanAfterJson ?? string.Empty
             };
@@ -483,6 +533,238 @@ namespace DataverseAI.TextToSolution.AppCode.Services
             }
 
             return commit;
+        }
+
+        /// <summary>
+        /// Captures live TableStateSnapshots for every table in a SolutionPlan (for full-solution checkpoints & exports).
+        /// </summary>
+        public static List<TableStateSnapshot> CaptureFullSolutionSnapshots(
+            IOrganizationService service,
+            SolutionPlan plan,
+            Action<string> statusCallback = null)
+        {
+            var results = new List<TableStateSnapshot>();
+            if (plan == null || plan.Tables == null) return results;
+
+            string pfx = (plan.Solution != null && !string.IsNullOrWhiteSpace(plan.Solution.PublisherPrefix))
+                ? plan.Solution.PublisherPrefix : "dxc";
+
+            foreach (var tbl in plan.Tables)
+            {
+                if (tbl == null || string.IsNullOrWhiteSpace(tbl.SchemaName)) continue;
+                if (statusCallback != null)
+                    statusCallback(string.Format("Snapshotting '{0}' ({1})...", tbl.DisplayName, tbl.SchemaName));
+                results.Add(CaptureTableSnapshot(service, tbl, pfx));
+            }
+            return results;
+        }
+
+        /// <summary>
+        /// Exports a commit version (either its AFTER state or BEFORE state, plus any full-solution snapshots)
+        /// into a portable *.dvsnap.json package that can be stored, shared, re-imported, and deployed later.
+        /// </summary>
+        public static ExportedVersionPackage ExportCommitToFile(
+            SolutionHistoryCommit commit,
+            bool useAfterState,
+            string filePath,
+            string publisherPrefix = "dxc")
+        {
+            if (commit == null) throw new ArgumentNullException("commit");
+            if (string.IsNullOrWhiteSpace(filePath)) throw new ArgumentException("Export file path cannot be empty.", "filePath");
+
+            TableStateSnapshot snap = useAfterState ? commit.AfterState : commit.BeforeState;
+            List<TableStateSnapshot> allSnaps = useAfterState ? commit.AfterAllTables : commit.BeforeAllTables;
+            string planJson = useAfterState ? commit.FullPlanAfterJson : commit.FullPlanBeforeJson;
+
+            if (snap == null)
+            {
+                snap = useAfterState ? commit.BeforeState : commit.AfterState;
+            }
+            if (snap == null)
+            {
+                throw new InvalidOperationException("Selected commit does not contain a valid snapshot to export.");
+            }
+
+            var pkg = new ExportedVersionPackage
+            {
+                FormatVersion = ExportedVersionPackage.CurrentFormatVersion,
+                ExportedAtUtc = DateTime.UtcNow,
+                SourceCommitId = commit.CommitId ?? string.Empty,
+                SolutionUniqueName = commit.SolutionUniqueName ?? "DefaultSolution",
+                SolutionDisplayName = commit.SolutionDisplayName ?? commit.SolutionUniqueName ?? "Default Solution",
+                PublisherPrefix = !string.IsNullOrWhiteSpace(publisherPrefix) ? publisherPrefix : "dxc",
+                TargetTableLogicalName = !string.IsNullOrWhiteSpace(snap.TableLogicalName) ? snap.TableLogicalName : (commit.TargetTableLogicalName ?? string.Empty),
+                TargetTableDisplayName = !string.IsNullOrWhiteSpace(snap.TableDisplayName) ? snap.TableDisplayName : (commit.TargetTableDisplayName ?? string.Empty),
+                VersionLabel = string.Format("{0} [{1} - {2}]",
+                    !string.IsNullOrWhiteSpace(commit.UserPrompt) ? commit.UserPrompt : commit.OperationType,
+                    commit.CommitId,
+                    useAfterState ? "Version State" : "Pre-Change State"),
+                OperationType = commit.OperationType ?? "Exported Version",
+                ChangeDescriptions = commit.ChangeDescriptions != null ? new List<string>(commit.ChangeDescriptions) : new List<string>(),
+                Snapshot = snap,
+                AllTableSnapshots = allSnaps != null ? new List<TableStateSnapshot>(allSnaps) : new List<TableStateSnapshot>(),
+                FullSolutionPlanJson = planJson ?? string.Empty
+            };
+
+            string json = JsonConvert.SerializeObject(pkg, Formatting.Indented);
+            File.WriteAllText(filePath, json, Encoding.UTF8);
+            return pkg;
+        }
+
+        /// <summary>
+        /// Checks whether a JSON string is an exported Version Snapshot Package (*.dvsnap.json) or raw commit snapshot.
+        /// </summary>
+        public static bool TryReadExportedVersionPackage(string json, out ExportedVersionPackage package)
+        {
+            package = null;
+            if (string.IsNullOrWhiteSpace(json)) return false;
+
+            try
+            {
+                // Detect version snapshot package by FormatVersion or Snapshot marker
+                if (json.IndexOf("DataverseAI.VersionSnapshot", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    json.IndexOf("\"Snapshot\"", StringComparison.Ordinal) >= 0)
+                {
+                    var pkg = JsonConvert.DeserializeObject<ExportedVersionPackage>(json);
+                    if (pkg != null && (pkg.Snapshot != null || (pkg.AllTableSnapshots != null && pkg.AllTableSnapshots.Count > 0)))
+                    {
+                        bool hasPayload =
+                            (pkg.AllTableSnapshots != null && pkg.AllTableSnapshots.Count > 0) ||
+                            (pkg.Snapshot != null && (
+                                !string.IsNullOrWhiteSpace(pkg.Snapshot.RawFormXml) ||
+                                (pkg.Snapshot.Views != null && pkg.Snapshot.Views.Count > 0) ||
+                                (pkg.Snapshot.WebResources != null && pkg.Snapshot.WebResources.Count > 0) ||
+                                (pkg.Snapshot.BusinessRules != null && pkg.Snapshot.BusinessRules.Count > 0) ||
+                                (pkg.Snapshot.Attributes != null && pkg.Snapshot.Attributes.Count > 0) ||
+                                pkg.Snapshot.FormLayout != null));
+                        if (hasPayload)
+                        {
+                            package = pkg;
+                            return true;
+                        }
+                    }
+                }
+                else if (json.IndexOf("\"CommitId\"", StringComparison.Ordinal) >= 0 &&
+                         json.IndexOf("\"AfterState\"", StringComparison.Ordinal) >= 0)
+                {
+                    var rawCommit = JsonConvert.DeserializeObject<SolutionHistoryCommit>(json);
+                    if (rawCommit != null && (rawCommit.AfterState != null || rawCommit.BeforeState != null))
+                    {
+                        var snap = rawCommit.AfterState ?? rawCommit.BeforeState;
+                        package = new ExportedVersionPackage
+                        {
+                            FormatVersion = ExportedVersionPackage.CurrentFormatVersion,
+                            ExportedAtUtc = rawCommit.TimestampUtc,
+                            SourceCommitId = rawCommit.CommitId,
+                            SolutionUniqueName = rawCommit.SolutionUniqueName,
+                            SolutionDisplayName = rawCommit.SolutionDisplayName,
+                            TargetTableLogicalName = rawCommit.TargetTableLogicalName,
+                            TargetTableDisplayName = rawCommit.TargetTableDisplayName,
+                            VersionLabel = rawCommit.UserPrompt,
+                            OperationType = rawCommit.OperationType,
+                            ChangeDescriptions = rawCommit.ChangeDescriptions ?? new List<string>(),
+                            Snapshot = snap,
+                            AllTableSnapshots = rawCommit.AfterAllTables ?? new List<TableStateSnapshot>(),
+                            FullSolutionPlanJson = !string.IsNullOrWhiteSpace(rawCommit.FullPlanAfterJson) ? rawCommit.FullPlanAfterJson : rawCommit.FullPlanBeforeJson
+                        };
+                        return true;
+                    }
+                }
+            }
+            catch { }
+
+            return false;
+        }
+
+        /// <summary>
+        /// Imports an exported *.dvsnap.json version file into the target solution's History Timeline.
+        /// Captures the current live Dataverse state as BEFORE so the user gets an instant live diff
+        /// before clicking 'Deploy This Version'.
+        /// </summary>
+        public static SolutionHistoryCommit ImportVersionFromFile(
+            string filePath,
+            string targetSolutionUniqueName,
+            string targetSolutionDisplayName,
+            IOrganizationService service = null,
+            SolutionPlan currentPlan = null,
+            string publisherPrefix = "dxc")
+        {
+            if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath))
+                throw new FileNotFoundException("Version snapshot file not found.", filePath);
+
+            string json = File.ReadAllText(filePath, Encoding.UTF8);
+            ExportedVersionPackage pkg;
+            if (!TryReadExportedVersionPackage(json, out pkg) || pkg == null)
+            {
+                throw new InvalidOperationException("The selected file is not a valid DataverseAI Version Snapshot (*.dvsnap.json).");
+            }
+
+            string solKey = !string.IsNullOrWhiteSpace(targetSolutionUniqueName)
+                ? targetSolutionUniqueName.Trim()
+                : (!string.IsNullOrWhiteSpace(pkg.SolutionUniqueName) ? pkg.SolutionUniqueName.Trim() : "DefaultSolution");
+            string solDisp = !string.IsNullOrWhiteSpace(targetSolutionDisplayName)
+                ? targetSolutionDisplayName.Trim()
+                : (!string.IsNullOrWhiteSpace(pkg.SolutionDisplayName) ? pkg.SolutionDisplayName.Trim() : solKey);
+
+            string targetLogical = !string.IsNullOrWhiteSpace(pkg.TargetTableLogicalName)
+                ? pkg.TargetTableLogicalName.Trim()
+                : (pkg.Snapshot != null ? pkg.Snapshot.TableLogicalName : string.Empty);
+            string targetDisplay = !string.IsNullOrWhiteSpace(pkg.TargetTableDisplayName)
+                ? pkg.TargetTableDisplayName.Trim()
+                : (pkg.Snapshot != null ? pkg.Snapshot.TableDisplayName : targetLogical);
+
+            // Capture live current state as BEFORE so Unified Diff immediately shows Current Live (-) vs Imported (+)
+            TableStateSnapshot liveBeforeSnap = new TableStateSnapshot
+            {
+                TableLogicalName = targetLogical,
+                TableDisplayName = targetDisplay
+            };
+            if (currentPlan != null && currentPlan.Tables != null && !string.IsNullOrWhiteSpace(targetLogical))
+            {
+                var liveTbl = currentPlan.Tables.FirstOrDefault(t => string.Equals(t.SchemaName, targetLogical, StringComparison.OrdinalIgnoreCase));
+                if (liveTbl != null)
+                {
+                    liveBeforeSnap = CaptureTableSnapshot(service, liveTbl, publisherPrefix);
+                }
+            }
+
+            string fileName = Path.GetFileName(filePath);
+            string label = !string.IsNullOrWhiteSpace(pkg.VersionLabel)
+                ? string.Format("Imported '{0}': {1}", fileName, pkg.VersionLabel)
+                : string.Format("Imported version snapshot '{0}'", fileName);
+
+            var bullets = new List<string>
+            {
+                string.Format("Imported snapshot from '{0}' (Source Commit: {1}, Exported: {2} UTC)",
+                    fileName,
+                    string.IsNullOrWhiteSpace(pkg.SourceCommitId) ? "n/a" : pkg.SourceCommitId,
+                    pkg.ExportedAtUtc.ToString("yyyy-MM-dd HH:mm"))
+            };
+            if (pkg.AllTableSnapshots != null && pkg.AllTableSnapshots.Count > 1)
+            {
+                bullets.Add(string.Format("Contains full multi-table backup ({0} tables).", pkg.AllTableSnapshots.Count));
+            }
+            if (pkg.ChangeDescriptions != null)
+            {
+                bullets.AddRange(pkg.ChangeDescriptions);
+            }
+
+            string currentPlanJson = SerializeSolutionPlan(currentPlan);
+
+            return RecordCommit(
+                solKey,
+                solDisp,
+                targetLogical,
+                targetDisplay,
+                "Imported Version",
+                label,
+                bullets,
+                liveBeforeSnap,
+                pkg.Snapshot ?? new TableStateSnapshot(),
+                currentPlanJson,
+                !string.IsNullOrWhiteSpace(pkg.FullSolutionPlanJson) ? pkg.FullSolutionPlanJson : currentPlanJson,
+                null,
+                pkg.AllTableSnapshots);
         }
 
         public static List<SolutionHistoryCommit> GetCommits(string solutionUniqueName, string tableLogicalFilter = null)
@@ -577,13 +859,22 @@ namespace DataverseAI.TextToSolution.AppCode.Services
             };
 
             TableStateSnapshot targetSnap = restoreBeforeState ? commit.BeforeState : commit.AfterState;
+            List<TableStateSnapshot> targetAllTables = restoreBeforeState ? commit.BeforeAllTables : commit.AfterAllTables;
             string targetPlanJson = restoreBeforeState ? commit.FullPlanBeforeJson : commit.FullPlanAfterJson;
-            string stateLabel = restoreBeforeState ? "BEFORE (Pre-Change)" : "AFTER (Post-Change)";
+            string stateLabel = restoreBeforeState ? "BEFORE (Pre-Change)" : "AFTER (Version State)";
 
-            if (targetSnap == null)
+            if (targetSnap == null && (targetAllTables == null || targetAllTables.Count == 0))
             {
                 throw new InvalidOperationException("The selected commit does not contain a valid snapshot for " + stateLabel + ".");
             }
+            if (targetSnap == null && targetAllTables != null && targetAllTables.Count > 0)
+            {
+                targetSnap = targetAllTables[0];
+            }
+
+            string solUnique = (currentPlan != null && currentPlan.Solution != null && !string.IsNullOrWhiteSpace(currentPlan.Solution.UniqueName))
+                ? currentPlan.Solution.UniqueName.Trim()
+                : (commit.SolutionUniqueName ?? string.Empty);
 
             string tableLogical = !string.IsNullOrWhiteSpace(targetSnap.TableLogicalName)
                 ? targetSnap.TableLogicalName.ToLowerInvariant().Trim()
@@ -596,301 +887,40 @@ namespace DataverseAI.TextToSolution.AppCode.Services
             }
             if (liveTable == null) liveTable = focusedTable;
 
-            // 1. Capture pre-rollback state so this rollback is itself recorded as a commit
+            // 1. Capture pre-rollback state so this deployment/rollback is itself recorded as a reversible commit
             string preRollbackPlanJson = SerializeSolutionPlan(currentPlan);
             TableStateSnapshot preRollbackSnap = liveTable != null
                 ? CaptureTableSnapshot(service, liveTable, currentPlan != null && currentPlan.Solution != null ? currentPlan.Solution.PublisherPrefix : "dxc")
                 : new TableStateSnapshot();
+            List<TableStateSnapshot> preRollbackAllTables = (targetAllTables != null && targetAllTables.Count > 1 && currentPlan != null)
+                ? CaptureFullSolutionSnapshots(service, currentPlan)
+                : new List<TableStateSnapshot>();
 
-            // 2. If connected to Dataverse, restore live Dataverse components to exact snapshot state
-            if (service != null && !string.IsNullOrWhiteSpace(tableLogical))
+            // 2. If connected to Dataverse, restore live Dataverse components (multi-table if Full Solution backup, else single table)
+            if (service != null)
             {
-                // 2a. Reconcile Attribute DisplayNames & Requirement Levels
-                if (targetSnap.Attributes != null && targetSnap.Attributes.Count > 0)
+                var snapshotsToDeploy = new List<TableStateSnapshot>();
+                if (targetAllTables != null && targetAllTables.Count > 0)
                 {
-                    if (statusCallback != null) statusCallback(string.Format("Restoring attribute metadata on '{0}'...", tableLogical));
-                    try
-                    {
-                        var entReq = new RetrieveEntityRequest
-                        {
-                            LogicalName = tableLogical,
-                            EntityFilters = EntityFilters.Attributes,
-                            RetrieveAsIfPublished = true
-                        };
-                        var entResp = (RetrieveEntityResponse)service.Execute(entReq);
-                        var liveAttrs = entResp.EntityMetadata != null && entResp.EntityMetadata.Attributes != null
-                            ? entResp.EntityMetadata.Attributes.ToDictionary(a => a.LogicalName.ToLowerInvariant(), a => a, StringComparer.OrdinalIgnoreCase)
-                            : new Dictionary<string, AttributeMetadata>(StringComparer.OrdinalIgnoreCase);
-
-                        foreach (var snapAttr in targetSnap.Attributes)
-                        {
-                            if (snapAttr == null || string.IsNullOrWhiteSpace(snapAttr.SchemaName)) continue;
-                            string attrLogical = snapAttr.SchemaName.ToLowerInvariant().Trim();
-                            AttributeMetadata liveMeta;
-                            if (liveAttrs.TryGetValue(attrLogical, out liveMeta) && liveMeta != null)
-                            {
-                                string liveLabel = (liveMeta.DisplayName != null && liveMeta.DisplayName.UserLocalizedLabel != null)
-                                    ? liveMeta.DisplayName.UserLocalizedLabel.Label
-                                    : string.Empty;
-                                int langCode = (liveMeta.DisplayName != null && liveMeta.DisplayName.UserLocalizedLabel != null && liveMeta.DisplayName.UserLocalizedLabel.LanguageCode > 0)
-                                    ? liveMeta.DisplayName.UserLocalizedLabel.LanguageCode
-                                    : 1036;
-
-                                if (!string.IsNullOrWhiteSpace(snapAttr.DisplayName) &&
-                                    !string.Equals(liveLabel, snapAttr.DisplayName, StringComparison.Ordinal))
-                                {
-                                    liveMeta.DisplayName = new Label(new LocalizedLabel(snapAttr.DisplayName, langCode), new[]
-                                    {
-                                        new LocalizedLabel(snapAttr.DisplayName, 1033),
-                                        new LocalizedLabel(snapAttr.DisplayName, 1036)
-                                    });
-                                    service.Execute(new UpdateAttributeRequest
-                                    {
-                                        EntityName = tableLogical,
-                                        Attribute = liveMeta,
-                                        MergeLabels = false
-                                    });
-                                    log(string.Format("Restored column '{0}' display label to '{1}'.", attrLogical, snapAttr.DisplayName), LogLevel.Success);
-                                }
-                            }
-                        }
-                    }
-                    catch (Exception ex)
-                    {
-                        log("Notice reconciling attribute labels during rollback: " + ex.Message, LogLevel.Warning);
-                    }
+                    snapshotsToDeploy.AddRange(targetAllTables.Where(s => s != null && !string.IsNullOrWhiteSpace(s.TableLogicalName)));
+                }
+                else if (targetSnap != null && !string.IsNullOrWhiteSpace(tableLogical))
+                {
+                    snapshotsToDeploy.Add(targetSnap);
                 }
 
-                // 2b. Restore exact Main Form XML (systemform.formxml)
-                if (!string.IsNullOrWhiteSpace(targetSnap.RawFormXml))
+                foreach (var snapItem in snapshotsToDeploy)
                 {
-                    if (statusCallback != null) statusCallback(string.Format("Restoring Main Form XML on '{0}'...", tableLogical));
-                    try
-                    {
-                        Guid formId = targetSnap.MainFormId ?? Guid.Empty;
-                        if (formId == Guid.Empty)
-                        {
-                            var fq = new QueryExpression("systemform")
-                            {
-                                ColumnSet = new ColumnSet("formid", "type")
-                            };
-                            fq.Criteria.AddCondition("objecttypecode", ConditionOperator.Equal, tableLogical);
-                            var fRes = service.RetrieveMultiple(fq);
-                            var mf = fRes.Entities.FirstOrDefault(e => e.Contains("type") && ((OptionSetValue)e["type"]).Value == 2)
-                                  ?? fRes.Entities.FirstOrDefault();
-                            if (mf != null) formId = mf.Id;
-                        }
+                    string itemLogical = !string.IsNullOrWhiteSpace(snapItem.TableLogicalName)
+                        ? snapItem.TableLogicalName.ToLowerInvariant().Trim()
+                        : tableLogical;
+                    if (string.IsNullOrWhiteSpace(itemLogical)) continue;
 
-                        if (formId != Guid.Empty)
-                        {
-                            var updForm = new Entity("systemform") { Id = formId };
-                            updForm["formxml"] = targetSnap.RawFormXml;
-                            service.Update(updForm);
-                            log(string.Format("Restored exact Main Form XML ({0}) on '{1}'.", formId, tableLogical), LogLevel.Success);
-                        }
-                    }
-                    catch (Exception ex)
-                    {
-                        log("Error restoring Main Form XML: " + ex.Message, LogLevel.Error);
-                    }
-                }
-
-                // 2c. Restore exact Public & Associated Views (savedquery layoutxml & fetchxml)
-                if (targetSnap.Views != null && targetSnap.Views.Count > 0)
-                {
-                    if (statusCallback != null) statusCallback(string.Format("Restoring {0} view(s) on '{1}'...", targetSnap.Views.Count, tableLogical));
-                    foreach (var vSnap in targetSnap.Views)
-                    {
-                        if (vSnap == null || vSnap.SavedQueryId == Guid.Empty) continue;
-                        try
-                        {
-                            var updView = new Entity("savedquery") { Id = vSnap.SavedQueryId };
-                            if (!string.IsNullOrWhiteSpace(vSnap.LayoutXml)) updView["layoutxml"] = vSnap.LayoutXml;
-                            if (!string.IsNullOrWhiteSpace(vSnap.FetchXml)) updView["fetchxml"] = vSnap.FetchXml;
-                            if (!string.IsNullOrWhiteSpace(vSnap.Name)) updView["name"] = vSnap.Name;
-                            service.Update(updView);
-                            log(string.Format("Restored view '{0}' ({1}) layout & FetchXML.", vSnap.Name, vSnap.SavedQueryId), LogLevel.Success);
-                        }
-                        catch (Exception ex)
-                        {
-                            log(string.Format("Notice restoring view '{0}': {1}", vSnap.Name, ex.Message), LogLevel.Warning);
-                        }
-                    }
-                }
-
-                // 2d. Restore exact JavaScript / HTML WebResources
-                if (targetSnap.WebResources != null && targetSnap.WebResources.Count > 0)
-                {
-                    if (statusCallback != null) statusCallback("Restoring JavaScript & HTML WebResources...");
-                    foreach (var wrSnap in targetSnap.WebResources)
-                    {
-                        if (wrSnap == null || string.IsNullOrWhiteSpace(wrSnap.Name)) continue;
-                        try
-                        {
-                            Guid wrId = wrSnap.WebResourceId;
-                            if (wrId == Guid.Empty)
-                            {
-                                var wq = new QueryExpression("webresource") { ColumnSet = new ColumnSet("webresourceid") };
-                                wq.Criteria.AddCondition("name", ConditionOperator.Equal, wrSnap.Name);
-                                var wRes = service.RetrieveMultiple(wq);
-                                if (wRes.Entities.Count > 0) wrId = wRes.Entities[0].Id;
-                            }
-
-                            if (wrId != Guid.Empty)
-                            {
-                                var updWr = new Entity("webresource") { Id = wrId };
-                                updWr["content"] = Convert.ToBase64String(Encoding.UTF8.GetBytes(wrSnap.Content ?? string.Empty));
-                                service.Update(updWr);
-                                log(string.Format("Restored WebResource '{0}' content.", wrSnap.Name), LogLevel.Success);
-                            }
-                        }
-                        catch (Exception ex)
-                        {
-                            log(string.Format("Notice restoring WebResource '{0}': {1}", wrSnap.Name, ex.Message), LogLevel.Warning);
-                        }
-                    }
-                }
-
-                // 2d-bis. Synchronize & Restore Native Dataverse Business Rules (workflow category = 2)
-                try
-                {
-                    var targetRules = targetSnap.BusinessRules ?? new List<BusinessRulePlan>();
-                    var wfQ = new QueryExpression("workflow")
-                    {
-                        ColumnSet = new ColumnSet("workflowid", "name", "description", "statecode")
-                    };
-                    wfQ.Criteria.AddCondition("primaryentity", ConditionOperator.Equal, tableLogical);
-                    wfQ.Criteria.AddCondition("type", ConditionOperator.Equal, 1);     // 1 = Definition
-                    wfQ.Criteria.AddCondition("category", ConditionOperator.Equal, 2); // 2 = Business Rule
-                    var liveWfs = service.RetrieveMultiple(wfQ);
-
-                    foreach (var lw in liveWfs.Entities)
-                    {
-                        string lwName = lw.GetAttributeValue<string>("name") ?? "";
-                        string lwDesc = lw.GetAttributeValue<string>("description") ?? "";
-                        bool inTarget = targetRules.Any(tr =>
-                            (tr.WorkflowId.HasValue && tr.WorkflowId.Value == lw.Id) ||
-                            string.Equals(tr.Name, lwName, StringComparison.OrdinalIgnoreCase) ||
-                            (!string.IsNullOrWhiteSpace(tr.RuleId) && lwDesc.IndexOf(tr.RuleId, StringComparison.OrdinalIgnoreCase) >= 0));
-
-                        if (!inTarget)
-                        {
-                            try
-                            {
-                                var sc = lw.GetAttributeValue<OptionSetValue>("statecode");
-                                if (sc != null && sc.Value != 0)
-                                {
-                                    var deact = new OrganizationRequest("SetState");
-                                    deact["EntityMoniker"] = new EntityReference("workflow", lw.Id);
-                                    deact["State"] = new OptionSetValue(0);
-                                    deact["Status"] = new OptionSetValue(1);
-                                    service.Execute(deact);
-                                }
-                                DataverseDeploymentService.DeleteProcessTriggersForWorkflow(service, lw.Id);
-                                service.Delete("workflow", lw.Id);
-                                log(string.Format("Removed post-snapshot Business Rule '{0}' ({1}).", lwName, lw.Id), LogLevel.Info);
-                            }
-                            catch { }
-                        }
-                    }
-
-                    Guid restoreFormId = (targetSnap.MainFormId.HasValue && targetSnap.MainFormId.Value != Guid.Empty)
-                        ? targetSnap.MainFormId.Value
-                        : DataverseDeploymentService.FindMainFormId(service, tableLogical);
-
-                    foreach (var tr in targetRules)
-                    {
-                        if (tr == null || string.IsNullOrWhiteSpace(tr.RawXaml)) continue;
-                        try
-                        {
-                            var matchWf = liveWfs.Entities.FirstOrDefault(lw =>
-                                (tr.WorkflowId.HasValue && lw.Id == tr.WorkflowId.Value) ||
-                                string.Equals(lw.GetAttributeValue<string>("name") ?? "", tr.Name, StringComparison.OrdinalIgnoreCase));
-
-                            Guid wfId = Guid.Empty;
-                            if (matchWf != null)
-                            {
-                                wfId = matchWf.Id;
-                                var sc = matchWf.GetAttributeValue<OptionSetValue>("statecode");
-                                if (sc != null && sc.Value != 0)
-                                {
-                                    var deact = new OrganizationRequest("SetState");
-                                    deact["EntityMoniker"] = new EntityReference("workflow", wfId);
-                                    deact["State"] = new OptionSetValue(0);
-                                    deact["Status"] = new OptionSetValue(1);
-                                    service.Execute(deact);
-                                }
-                                var updWf = new Entity("workflow") { Id = wfId };
-                                updWf["name"] = tr.Name;
-                                updWf["xaml"] = tr.RawXaml;
-                                service.Update(updWf);
-                            }
-                            else
-                            {
-                                var newWf = new Entity("workflow");
-                                newWf["name"] = tr.Name;
-                                newWf["category"] = new OptionSetValue(2);
-                                newWf["type"] = new OptionSetValue(1);
-                                newWf["primaryentity"] = tableLogical;
-                                newWf["scope"] = new OptionSetValue(4);
-                                newWf["mode"] = new OptionSetValue(0);
-                                newWf["ondemand"] = false;
-                                newWf["subprocess"] = false;
-                                newWf["triggeroncreate"] = false;
-                                newWf["description"] = tr.Description ?? tr.Name;
-                                newWf["xaml"] = tr.RawXaml;
-                                wfId = service.Create(newWf);
-                            }
-
-                            if (wfId != Guid.Empty)
-                            {
-                                var restoreTriggers = new List<string>();
-                                if (tr.TriggerFields != null) restoreTriggers.AddRange(tr.TriggerFields);
-                                foreach (System.Text.RegularExpressions.Match pm in System.Text.RegularExpressions.Regex.Matches(
-                                    tr.RawXaml, @"<mxswa:GetEntityProperty[^>]*Attribute=""([^""]+)""", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
-                                {
-                                    string attr = pm.Groups[1].Value;
-                                    if (!string.IsNullOrWhiteSpace(attr) && !restoreTriggers.Contains(attr, StringComparer.OrdinalIgnoreCase))
-                                        restoreTriggers.Add(attr);
-                                }
-
-                                DataverseDeploymentService.DeleteProcessTriggersForWorkflow(service, wfId);
-                                int ptCount = DataverseDeploymentService.CreateProcessTriggersForBusinessRule(
-                                    service, wfId, tableLogical, restoreFormId, restoreTriggers, log);
-
-                                var act = new OrganizationRequest("SetState");
-                                act["EntityMoniker"] = new EntityReference("workflow", wfId);
-                                act["State"] = new OptionSetValue(1);
-                                act["Status"] = new OptionSetValue(2);
-                                service.Execute(act);
-                                log(string.Format("Restored & activated Business Rule '{0}' ({1}) with {2} ProcessTrigger(s).", tr.Name, wfId, ptCount), LogLevel.Success);
-                            }
-                        }
-                        catch (Exception brEx)
-                        {
-                            log(string.Format("Notice restoring Business Rule '{0}': {1}", tr.Name, DataverseDeploymentService.GetFullExceptionMessage(brEx)), LogLevel.Warning);
-                        }
-                    }
-                }
-                catch { }
-
-                // 2e. Publish restored entity & webresources
-                if (statusCallback != null) statusCallback(string.Format("Publishing restored customizations for '{0}'...", tableLogical));
-                try
-                {
-                    service.Execute(new PublishXmlRequest
-                    {
-                        ParameterXml = string.Format("<importexportxml><entities><entity>{0}</entity></entities></importexportxml>", tableLogical)
-                    });
-                    log(string.Format("Published restored state for '{0}' in Dataverse.", tableLogical), LogLevel.Success);
-                }
-                catch (Exception ex)
-                {
-                    log("Notice publishing restored entity: " + ex.Message, LogLevel.Warning);
+                    RestoreSingleTableToLiveDataverse(service, snapItem, itemLogical, solUnique, log, statusCallback);
                 }
             }
 
-            // 3. Restore in-memory SolutionPlan & TablePlan
+            // 3. Restore in-memory SolutionPlan & TablePlan(s)
             SolutionPlan restoredPlan = currentPlan;
             if (!string.IsNullOrWhiteSpace(targetPlanJson))
             {
@@ -905,44 +935,491 @@ namespace DataverseAI.TextToSolution.AppCode.Services
                 catch { }
             }
 
-            if (restoredPlan != null && restoredPlan.Tables != null && !string.IsNullOrWhiteSpace(tableLogical))
+            if (restoredPlan != null && restoredPlan.Tables != null)
             {
-                var targetTableInPlan = restoredPlan.Tables.FirstOrDefault(t => string.Equals(t.SchemaName, tableLogical, StringComparison.OrdinalIgnoreCase));
-                if (targetTableInPlan != null)
+                if (targetAllTables != null && targetAllTables.Count > 0)
                 {
-                    ApplySnapshotToInMemoryTable(targetTableInPlan, targetSnap);
-                    if (service != null)
+                    foreach (var tSnap in targetAllTables)
                     {
-                        try
+                        if (tSnap == null || string.IsNullOrWhiteSpace(tSnap.TableLogicalName)) continue;
+                        var matchTbl = restoredPlan.Tables.FirstOrDefault(t => string.Equals(t.SchemaName, tSnap.TableLogicalName, StringComparison.OrdinalIgnoreCase));
+                        if (matchTbl != null)
                         {
-                            var loader = new DataverseSolutionLoader(service, (m, l) => { });
-                            loader.RefreshMainForm(targetTableInPlan);
+                            ApplySnapshotToInMemoryTable(matchTbl, tSnap);
+                            if (service != null)
+                            {
+                                try { new DataverseSolutionLoader(service, (m, l) => { }).RefreshMainForm(matchTbl); } catch { }
+                            }
                         }
-                        catch { }
+                    }
+                }
+                else if (!string.IsNullOrWhiteSpace(tableLogical))
+                {
+                    var targetTableInPlan = restoredPlan.Tables.FirstOrDefault(t => string.Equals(t.SchemaName, tableLogical, StringComparison.OrdinalIgnoreCase));
+                    if (targetTableInPlan != null)
+                    {
+                        ApplySnapshotToInMemoryTable(targetTableInPlan, targetSnap);
+                        if (service != null)
+                        {
+                            try
+                            {
+                                var loader = new DataverseSolutionLoader(service, (m, l) => { });
+                                loader.RefreshMainForm(targetTableInPlan);
+                            }
+                            catch { }
+                        }
                     }
                 }
             }
-            if (liveTable != null)
+            if (liveTable != null && targetSnap != null)
             {
                 ApplySnapshotToInMemoryTable(liveTable, targetSnap);
             }
 
-            // 4. Record this rollback as a new commit in history
+            // 4. Record this rollback/deploy as a new reversible commit in history
             string postRollbackPlanJson = SerializeSolutionPlan(restoredPlan);
             RecordCommit(
                 commit.SolutionUniqueName,
                 commit.SolutionDisplayName,
-                tableLogical,
-                targetSnap.TableDisplayName,
+                (targetAllTables != null && targetAllTables.Count > 1) ? "*" : tableLogical,
+                (targetAllTables != null && targetAllTables.Count > 1) ? string.Format("All Tables ({0})", targetAllTables.Count) : targetSnap.TableDisplayName,
                 "Rollback / Restore",
-                string.Format("Restored {0} state of commit [{1}] (\"{2}\")", stateLabel, commit.CommitId, commit.UserPrompt),
-                new[] { string.Format("Rolled back '{0}' to {1} snapshot of commit {2}", tableLogical, stateLabel, commit.CommitId) },
+                string.Format("Deployed {0} of commit [{1}] (\"{2}\")", stateLabel, commit.CommitId, commit.UserPrompt),
+                new[] { string.Format("Restored & published '{0}' from {1} of commit {2}",
+                    (targetAllTables != null && targetAllTables.Count > 1) ? (targetAllTables.Count + " tables") : tableLogical,
+                    stateLabel,
+                    commit.CommitId) },
                 preRollbackSnap,
                 targetSnap,
                 preRollbackPlanJson,
-                postRollbackPlanJson);
+                postRollbackPlanJson,
+                preRollbackAllTables,
+                targetAllTables);
 
             return restoredPlan;
+        }
+
+        private static void RestoreSingleTableToLiveDataverse(
+            IOrganizationService service,
+            TableStateSnapshot targetSnap,
+            string tableLogical,
+            string solUnique,
+            Action<string, LogLevel> log,
+            Action<string> statusCallback)
+        {
+            var restoredWrIds = new List<Guid>();
+
+            // 2a. Reconcile Attribute DisplayNames & Requirement Levels
+            if (targetSnap.Attributes != null && targetSnap.Attributes.Count > 0)
+            {
+                if (statusCallback != null) statusCallback(string.Format("Restoring attribute metadata on '{0}'...", tableLogical));
+                try
+                {
+                    var entReq = new RetrieveEntityRequest
+                    {
+                        LogicalName = tableLogical,
+                        EntityFilters = EntityFilters.Attributes,
+                        RetrieveAsIfPublished = true
+                    };
+                    var entResp = (RetrieveEntityResponse)service.Execute(entReq);
+                    var liveAttrs = entResp.EntityMetadata != null && entResp.EntityMetadata.Attributes != null
+                        ? entResp.EntityMetadata.Attributes.ToDictionary(a => a.LogicalName.ToLowerInvariant(), a => a, StringComparer.OrdinalIgnoreCase)
+                        : new Dictionary<string, AttributeMetadata>(StringComparer.OrdinalIgnoreCase);
+
+                    foreach (var snapAttr in targetSnap.Attributes)
+                    {
+                        if (snapAttr == null || string.IsNullOrWhiteSpace(snapAttr.SchemaName)) continue;
+                        string attrLogical = snapAttr.SchemaName.ToLowerInvariant().Trim();
+                        AttributeMetadata liveMeta;
+                        if (liveAttrs.TryGetValue(attrLogical, out liveMeta) && liveMeta != null)
+                        {
+                            bool changedMeta = false;
+                            string liveLabel = (liveMeta.DisplayName != null && liveMeta.DisplayName.UserLocalizedLabel != null)
+                                ? liveMeta.DisplayName.UserLocalizedLabel.Label
+                                : string.Empty;
+                            int langCode = (liveMeta.DisplayName != null && liveMeta.DisplayName.UserLocalizedLabel != null && liveMeta.DisplayName.UserLocalizedLabel.LanguageCode > 0)
+                                ? liveMeta.DisplayName.UserLocalizedLabel.LanguageCode
+                                : 1036;
+
+                            if (!string.IsNullOrWhiteSpace(snapAttr.DisplayName) &&
+                                !string.Equals(liveLabel, snapAttr.DisplayName, StringComparison.Ordinal))
+                            {
+                                liveMeta.DisplayName = new Label(new LocalizedLabel(snapAttr.DisplayName, langCode), new[]
+                                {
+                                    new LocalizedLabel(snapAttr.DisplayName, 1033),
+                                    new LocalizedLabel(snapAttr.DisplayName, 1036)
+                                });
+                                changedMeta = true;
+                            }
+
+                            if (liveMeta.RequiredLevel != null && liveMeta.RequiredLevel.CanBeChanged)
+                            {
+                                var targetReq = snapAttr.IsRequired ? AttributeRequiredLevel.ApplicationRequired : AttributeRequiredLevel.None;
+                                if (liveMeta.RequiredLevel.Value != targetReq &&
+                                    liveMeta.RequiredLevel.Value != AttributeRequiredLevel.SystemRequired)
+                                {
+                                    liveMeta.RequiredLevel = new AttributeRequiredLevelManagedProperty(targetReq);
+                                    changedMeta = true;
+                                }
+                            }
+
+                            if (changedMeta)
+                            {
+                                service.Execute(new UpdateAttributeRequest
+                                {
+                                    EntityName = tableLogical,
+                                    Attribute = liveMeta,
+                                    MergeLabels = false
+                                });
+                                log(string.Format("Restored column '{0}' metadata (label='{1}', required={2}).", attrLogical, snapAttr.DisplayName, snapAttr.IsRequired), LogLevel.Success);
+                            }
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    log("Notice reconciling attribute metadata during rollback: " + ex.Message, LogLevel.Warning);
+                }
+            }
+
+            // 2b. Restore exact Main Form XML (cross-environment safe: falls back to target org's live Main Form ID)
+            Guid resolvedMainFormId = Guid.Empty;
+            if (!string.IsNullOrWhiteSpace(targetSnap.RawFormXml))
+            {
+                if (statusCallback != null) statusCallback(string.Format("Restoring Main Form XML on '{0}'...", tableLogical));
+                try
+                {
+                    var fq = new QueryExpression("systemform")
+                    {
+                        ColumnSet = new ColumnSet("formid", "name", "type")
+                    };
+                    fq.Criteria.AddCondition("objecttypecode", ConditionOperator.Equal, tableLogical);
+                    var fRes = service.RetrieveMultiple(fq);
+
+                    Entity targetForm = null;
+                    if (targetSnap.MainFormId.HasValue && targetSnap.MainFormId.Value != Guid.Empty)
+                    {
+                        targetForm = fRes.Entities.FirstOrDefault(e => e.Id == targetSnap.MainFormId.Value);
+                    }
+                    if (targetForm == null)
+                    {
+                        targetForm = fRes.Entities.FirstOrDefault(e => e.Contains("type") && ((OptionSetValue)e["type"]).Value == 2)
+                                  ?? fRes.Entities.FirstOrDefault();
+                    }
+
+                    if (targetForm != null)
+                    {
+                        resolvedMainFormId = targetForm.Id;
+                        string sanitizedFormXml = SanitizeFormXmlForXsd(targetSnap.RawFormXml);
+                        var updForm = new Entity("systemform") { Id = resolvedMainFormId };
+                        updForm["formxml"] = sanitizedFormXml;
+                        service.Update(updForm);
+                        log(string.Format("Restored exact Main Form XML ({0}) on '{1}'.", resolvedMainFormId, tableLogical), LogLevel.Success);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    log("Error restoring Main Form XML: " + ex.Message, LogLevel.Error);
+                }
+            }
+
+            // 2c. Restore exact Public & Associated Views (matches by SavedQueryId, Name, or Default QueryType)
+            if (targetSnap.Views != null && targetSnap.Views.Count > 0)
+            {
+                if (statusCallback != null) statusCallback(string.Format("Restoring {0} view(s) on '{1}'...", targetSnap.Views.Count, tableLogical));
+                var liveViews = new List<Entity>();
+                try
+                {
+                    var vq = new QueryExpression("savedquery")
+                    {
+                        ColumnSet = new ColumnSet("savedqueryid", "name", "querytype", "isdefault")
+                    };
+                    vq.Criteria.AddCondition("returnedtypecode", ConditionOperator.Equal, tableLogical);
+                    vq.Criteria.AddCondition("statecode", ConditionOperator.Equal, 0);
+                    liveViews = service.RetrieveMultiple(vq).Entities.ToList();
+                }
+                catch { }
+
+                foreach (var vSnap in targetSnap.Views)
+                {
+                    if (vSnap == null) continue;
+                    try
+                    {
+                        Entity matchedView = null;
+                        if (vSnap.SavedQueryId != Guid.Empty)
+                            matchedView = liveViews.FirstOrDefault(v => v.Id == vSnap.SavedQueryId);
+                        if (matchedView == null && !string.IsNullOrWhiteSpace(vSnap.Name))
+                            matchedView = liveViews.FirstOrDefault(v => string.Equals(v.GetAttributeValue<string>("name"), vSnap.Name, StringComparison.OrdinalIgnoreCase));
+                        if (matchedView == null && vSnap.IsDefault)
+                            matchedView = liveViews.FirstOrDefault(v => v.GetAttributeValue<int>("querytype") == vSnap.QueryType && v.GetAttributeValue<bool>("isdefault"));
+
+                        Guid targetViewId = matchedView != null ? matchedView.Id : vSnap.SavedQueryId;
+                        if (targetViewId == Guid.Empty) continue;
+
+                        var updView = new Entity("savedquery") { Id = targetViewId };
+                        if (!string.IsNullOrWhiteSpace(vSnap.LayoutXml)) updView["layoutxml"] = vSnap.LayoutXml;
+                        if (!string.IsNullOrWhiteSpace(vSnap.FetchXml)) updView["fetchxml"] = vSnap.FetchXml;
+                        if (!string.IsNullOrWhiteSpace(vSnap.Name)) updView["name"] = vSnap.Name;
+                        service.Update(updView);
+                        log(string.Format("Restored view '{0}' ({1}) layout & FetchXML.", vSnap.Name, targetViewId), LogLevel.Success);
+                    }
+                    catch (Exception ex)
+                    {
+                        log(string.Format("Notice restoring view '{0}': {1}", vSnap.Name, ex.Message), LogLevel.Warning);
+                    }
+                }
+            }
+
+            // 2d. Restore or Recreate JavaScript / HTML WebResources (and track IDs for PublishXml!)
+            if (targetSnap.WebResources != null && targetSnap.WebResources.Count > 0)
+            {
+                if (statusCallback != null) statusCallback("Restoring JavaScript & HTML WebResources...");
+                foreach (var wrSnap in targetSnap.WebResources)
+                {
+                    if (wrSnap == null || string.IsNullOrWhiteSpace(wrSnap.Name)) continue;
+                    try
+                    {
+                        Guid wrId = Guid.Empty;
+                        var wq = new QueryExpression("webresource") { ColumnSet = new ColumnSet("webresourceid") };
+                        wq.Criteria.AddCondition("name", ConditionOperator.Equal, wrSnap.Name);
+                        var wRes = service.RetrieveMultiple(wq);
+                        if (wRes.Entities.Count > 0)
+                        {
+                            wrId = wRes.Entities[0].Id;
+                        }
+
+                        string safeContent = !string.IsNullOrWhiteSpace(wrSnap.Content)
+                            ? wrSnap.Content
+                            : "// No active custom JavaScript functions.\r\n";
+
+                        if (wrId != Guid.Empty)
+                        {
+                            var updWr = new Entity("webresource") { Id = wrId };
+                            updWr["content"] = Convert.ToBase64String(Encoding.UTF8.GetBytes(safeContent));
+                            service.Update(updWr);
+                            restoredWrIds.Add(wrId);
+                            log(string.Format("Restored WebResource '{0}' content.", wrSnap.Name), LogLevel.Success);
+                        }
+                        else
+                        {
+                            var newWr = new Entity("webresource");
+                            newWr["name"] = wrSnap.Name;
+                            newWr["displayname"] = !string.IsNullOrWhiteSpace(wrSnap.DisplayName) ? wrSnap.DisplayName : wrSnap.Name;
+                            newWr["webresourcetype"] = new OptionSetValue(wrSnap.WebResourceType > 0 ? wrSnap.WebResourceType : 3);
+                            newWr["content"] = Convert.ToBase64String(Encoding.UTF8.GetBytes(safeContent));
+                            wrId = service.Create(newWr);
+                            if (wrId != Guid.Empty)
+                            {
+                                restoredWrIds.Add(wrId);
+                                TryAddComponentToSolution(service, 61, wrId, solUnique);
+                                log(string.Format("Recreated WebResource '{0}' ({1}).", wrSnap.Name, wrId), LogLevel.Success);
+                            }
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        log(string.Format("Notice restoring WebResource '{0}': {1}", wrSnap.Name, ex.Message), LogLevel.Warning);
+                    }
+                }
+            }
+
+            // 2d-bis. Synchronize & Restore Native Dataverse Business Rules (workflow category = 2)
+            try
+            {
+                var targetRules = targetSnap.BusinessRules ?? new List<BusinessRulePlan>();
+                var wfQ = new QueryExpression("workflow")
+                {
+                    ColumnSet = new ColumnSet("workflowid", "name", "description", "statecode")
+                };
+                wfQ.Criteria.AddCondition("primaryentity", ConditionOperator.Equal, tableLogical);
+                wfQ.Criteria.AddCondition("type", ConditionOperator.Equal, 1);     // 1 = Definition
+                wfQ.Criteria.AddCondition("category", ConditionOperator.Equal, 2); // 2 = Business Rule
+                var liveWfs = service.RetrieveMultiple(wfQ);
+
+                foreach (var lw in liveWfs.Entities)
+                {
+                    string lwName = lw.GetAttributeValue<string>("name") ?? "";
+                    string lwDesc = lw.GetAttributeValue<string>("description") ?? "";
+                    bool inTarget = targetRules.Any(tr =>
+                        (tr.WorkflowId.HasValue && tr.WorkflowId.Value == lw.Id) ||
+                        string.Equals(tr.Name, lwName, StringComparison.OrdinalIgnoreCase) ||
+                        (!string.IsNullOrWhiteSpace(tr.RuleId) && lwDesc.IndexOf(tr.RuleId, StringComparison.OrdinalIgnoreCase) >= 0));
+
+                    if (!inTarget)
+                    {
+                        try
+                        {
+                            var sc = lw.GetAttributeValue<OptionSetValue>("statecode");
+                            if (sc != null && sc.Value != 0)
+                            {
+                                var deact = new OrganizationRequest("SetState");
+                                deact["EntityMoniker"] = new EntityReference("workflow", lw.Id);
+                                deact["State"] = new OptionSetValue(0);
+                                deact["Status"] = new OptionSetValue(1);
+                                service.Execute(deact);
+                            }
+                            DataverseDeploymentService.DeleteProcessTriggersForWorkflow(service, lw.Id);
+                            service.Delete("workflow", lw.Id);
+                            log(string.Format("Removed post-snapshot Business Rule '{0}' ({1}).", lwName, lw.Id), LogLevel.Info);
+                        }
+                        catch { }
+                    }
+                }
+
+                Guid restoreFormId = resolvedMainFormId != Guid.Empty
+                    ? resolvedMainFormId
+                    : ((targetSnap.MainFormId.HasValue && targetSnap.MainFormId.Value != Guid.Empty)
+                        ? targetSnap.MainFormId.Value
+                        : DataverseDeploymentService.FindMainFormId(service, tableLogical));
+
+                foreach (var tr in targetRules)
+                {
+                    if (tr == null || string.IsNullOrWhiteSpace(tr.RawXaml)) continue;
+                    try
+                    {
+                        var matchWf = liveWfs.Entities.FirstOrDefault(lw =>
+                            (tr.WorkflowId.HasValue && lw.Id == tr.WorkflowId.Value) ||
+                            string.Equals(lw.GetAttributeValue<string>("name") ?? "", tr.Name, StringComparison.OrdinalIgnoreCase));
+
+                        Guid wfId = Guid.Empty;
+                        if (matchWf != null)
+                        {
+                            wfId = matchWf.Id;
+                            var sc = matchWf.GetAttributeValue<OptionSetValue>("statecode");
+                            if (sc != null && sc.Value != 0)
+                            {
+                                var deact = new OrganizationRequest("SetState");
+                                deact["EntityMoniker"] = new EntityReference("workflow", wfId);
+                                deact["State"] = new OptionSetValue(0);
+                                deact["Status"] = new OptionSetValue(1);
+                                service.Execute(deact);
+                            }
+                            var updWf = new Entity("workflow") { Id = wfId };
+                            updWf["name"] = tr.Name;
+                            if (!string.IsNullOrWhiteSpace(tr.Description)) updWf["description"] = tr.Description;
+                            updWf["xaml"] = tr.RawXaml;
+                            service.Update(updWf);
+                        }
+                        else
+                        {
+                            var newWf = new Entity("workflow");
+                            newWf["name"] = tr.Name;
+                            newWf["category"] = new OptionSetValue(2);
+                            newWf["type"] = new OptionSetValue(1);
+                            newWf["primaryentity"] = tableLogical;
+                            newWf["scope"] = new OptionSetValue(4);
+                            newWf["mode"] = new OptionSetValue(0);
+                            newWf["ondemand"] = false;
+                            newWf["subprocess"] = false;
+                            newWf["triggeroncreate"] = false;
+                            newWf["description"] = tr.Description ?? tr.Name;
+                            newWf["xaml"] = tr.RawXaml;
+                            wfId = service.Create(newWf);
+                            if (wfId != Guid.Empty)
+                            {
+                                TryAddComponentToSolution(service, 29, wfId, solUnique);
+                            }
+                        }
+
+                        if (wfId != Guid.Empty)
+                        {
+                            var restoreTriggers = new List<string>();
+                            if (tr.TriggerFields != null) restoreTriggers.AddRange(tr.TriggerFields);
+                            foreach (System.Text.RegularExpressions.Match pm in System.Text.RegularExpressions.Regex.Matches(
+                                tr.RawXaml, @"<mxswa:GetEntityProperty[^>]*Attribute=""([^""]+)""", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+                            {
+                                string attr = pm.Groups[1].Value;
+                                if (!string.IsNullOrWhiteSpace(attr) && !restoreTriggers.Contains(attr, StringComparer.OrdinalIgnoreCase))
+                                    restoreTriggers.Add(attr);
+                            }
+
+                            DataverseDeploymentService.DeleteProcessTriggersForWorkflow(service, wfId);
+                            int ptCount = DataverseDeploymentService.CreateProcessTriggersForBusinessRule(
+                                service, wfId, tableLogical, restoreFormId, restoreTriggers, log);
+
+                            var act = new OrganizationRequest("SetState");
+                            act["EntityMoniker"] = new EntityReference("workflow", wfId);
+                            act["State"] = new OptionSetValue(1);
+                            act["Status"] = new OptionSetValue(2);
+                            service.Execute(act);
+                            log(string.Format("Restored & activated Business Rule '{0}' ({1}) with {2} ProcessTrigger(s).", tr.Name, wfId, ptCount), LogLevel.Success);
+                        }
+                    }
+                    catch (Exception brEx)
+                    {
+                        log(string.Format("Notice restoring Business Rule '{0}': {1}", tr.Name, DataverseDeploymentService.GetFullExceptionMessage(brEx)), LogLevel.Warning);
+                    }
+                }
+            }
+            catch { }
+
+            // 2e. Publish BOTH restored entity AND restored WebResources
+            if (statusCallback != null) statusCallback(string.Format("Publishing restored customizations for '{0}'...", tableLogical));
+            try
+            {
+                var pubSb = new StringBuilder();
+                pubSb.Append("<importexportxml>");
+                pubSb.AppendFormat("<entities><entity>{0}</entity></entities>", tableLogical);
+                if (restoredWrIds.Count > 0)
+                {
+                    pubSb.Append("<webresources>");
+                    foreach (var wrId in restoredWrIds)
+                    {
+                        pubSb.AppendFormat("<webresource>{0}</webresource>", wrId);
+                    }
+                    pubSb.Append("</webresources>");
+                }
+                pubSb.Append("</importexportxml>");
+
+                service.Execute(new PublishXmlRequest { ParameterXml = pubSb.ToString() });
+                log(string.Format("Published restored state for '{0}' ({1} webresource(s)) in Dataverse.", tableLogical, restoredWrIds.Count), LogLevel.Success);
+            }
+            catch (Exception ex)
+            {
+                log("Notice publishing restored entity: " + ex.Message, LogLevel.Warning);
+            }
+        }
+
+        private static string SanitizeFormXmlForXsd(string rawFormXml)
+        {
+            if (string.IsNullOrWhiteSpace(rawFormXml)) return rawFormXml;
+            try
+            {
+                var doc = XDocument.Parse(rawFormXml);
+                var emptyEvents = doc.Descendants()
+                    .Where(e => e.Name.LocalName.Equals("events", StringComparison.OrdinalIgnoreCase) &&
+                                !e.Elements().Any(x => x.Name.LocalName.Equals("event", StringComparison.OrdinalIgnoreCase)))
+                    .ToList();
+                if (emptyEvents.Count > 0)
+                {
+                    foreach (var ee in emptyEvents) ee.Remove();
+                    return doc.ToString(SaveOptions.DisableFormatting);
+                }
+            }
+            catch { }
+            return rawFormXml;
+        }
+
+        private static void TryAddComponentToSolution(IOrganizationService service, int componentType, Guid componentId, string solUnique)
+        {
+            if (service == null || componentId == Guid.Empty || string.IsNullOrWhiteSpace(solUnique) ||
+                string.Equals(solUnique, "Default", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(solUnique, "DefaultSolution", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(solUnique, "Active", StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+            try
+            {
+                service.Execute(new AddSolutionComponentRequest
+                {
+                    ComponentType = componentType,
+                    ComponentId = componentId,
+                    SolutionUniqueName = solUnique,
+                    AddRequiredComponents = false
+                });
+            }
+            catch { }
         }
 
         public static void ApplySnapshotToInMemoryTable(TablePlan table, TableStateSnapshot snap)

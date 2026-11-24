@@ -893,6 +893,81 @@ namespace DataverseAI.TextToSolution.Tests
                 assert(false, "Test 16 Exception: " + ex.Message);
             }
 
+            // =========================================================================
+            // Test 17: Portable Version Snapshot Export, Import & 1-Click Deploy/Rollback
+            // =========================================================================
+            string expTestSol = "DXC_ExportImportTest_" + Guid.NewGuid().ToString("N").Substring(0, 6);
+            string tempSnapFile = System.IO.Path.Combine(System.IO.Path.GetTempPath(), expTestSol + ".dvsnap.json");
+            try
+            {
+                var goodTable = CreateBaselineTable();
+                goodTable.BaselineFormXml = "<form><tabs><tab name=\"tab_general\"><sections><section name=\"sec_general\" /></sections></tab></tabs></form>";
+                goodTable.ViewColumns = new List<string> { "dxc_name", "dxc_code", "dxc_status" };
+                goodTable.BusinessRules = new List<BusinessRulePlan>
+                {
+                    new BusinessRulePlan { RuleId = "br_good_rule", Name = "Good Rule", Description = "Keep intact", IsNativeWorkflow = true }
+                };
+
+                var goodPlan = new SolutionPlan
+                {
+                    Solution = new SolutionMetadataPlan { UniqueName = expTestSol, DisplayName = "Export Test", PublisherPrefix = "dxc", Version = "1.0.0.0" },
+                    Tables = new List<TablePlan> { goodTable }
+                };
+
+                var goodSnap = SolutionHistoryService.CaptureTableSnapshot(null, goodTable, "dxc");
+                string goodPlanJson = SolutionHistoryService.SerializeSolutionPlan(goodPlan);
+
+                var goodCommit = SolutionHistoryService.RecordCommit(
+                    expTestSol, "Export Test", goodTable.SchemaName, goodTable.DisplayName,
+                    "Manual Checkpoint", "Known good v1 layout", new[] { "Clean baseline" },
+                    goodSnap, goodSnap, goodPlanJson, goodPlanJson);
+
+                var exportedPkg = SolutionHistoryService.ExportCommitToFile(goodCommit, true, tempSnapFile, "dxc");
+                assert(System.IO.File.Exists(tempSnapFile) &&
+                       exportedPkg != null &&
+                       exportedPkg.FormatVersion == ExportedVersionPackage.CurrentFormatVersion &&
+                       exportedPkg.Snapshot != null &&
+                       exportedPkg.Snapshot.RawFormXml.Contains("tab_general") &&
+                       exportedPkg.Snapshot.BusinessRules.Count == 1,
+                    "Test 17a: ExportCommitToFile writes portable *.dvsnap.json package with full Form XML, Views, BusinessRules, and Plan");
+
+                // Simulate a bad prompt wrecking the layout in memory
+                goodTable.BaselineFormXml = "<form><tabs><tab name=\"tab_broken\" /></tabs></form>";
+                goodTable.ViewColumns = new List<string> { "dxc_name" };
+                goodTable.BusinessRules.Clear();
+
+                string rawFileJson = System.IO.File.ReadAllText(tempSnapFile);
+                ExportedVersionPackage parsedPkg;
+                bool detected = SolutionHistoryService.TryReadExportedVersionPackage(rawFileJson, out parsedPkg);
+                var importedCommit = SolutionHistoryService.ImportVersionFromFile(
+                    tempSnapFile, expTestSol, "Export Test", null, goodPlan, "dxc");
+                var timelineAfterImport = SolutionHistoryService.GetCommits(expTestSol, goodTable.SchemaName);
+                assert(detected &&
+                       parsedPkg != null &&
+                       importedCommit != null &&
+                       importedCommit.OperationType == "Imported Version" &&
+                       timelineAfterImport.Any(c => c.CommitId == importedCommit.CommitId),
+                    "Test 17b: TryReadExportedVersionPackage & ImportVersionFromFile import exported *.dvsnap.json into History timeline");
+
+                // Deploy the imported version (restoreBeforeState: false) to recover from the wrecked state
+                var recoveredPlan = SolutionHistoryService.RestoreCommitState(
+                    null, goodPlan, goodTable, importedCommit, false, null, null);
+                var recoveredTable = recoveredPlan.Tables.First(t => t.SchemaName == goodTable.SchemaName);
+                assert(recoveredTable.BaselineFormXml.Contains("tab_general") &&
+                       recoveredTable.ViewColumns.Count == 3 &&
+                       recoveredTable.BusinessRules.Any(r => r.RuleId == "br_good_rule"),
+                    "Test 17c: Deploying an Imported Version restores wrecked Form XML, ViewColumns, and BusinessRules cleanly");
+            }
+            catch (Exception ex)
+            {
+                assert(false, "Test 17 Exception: " + ex.Message);
+            }
+            finally
+            {
+                SolutionHistoryService.ClearHistory(expTestSol);
+                try { if (System.IO.File.Exists(tempSnapFile)) System.IO.File.Delete(tempSnapFile); } catch { }
+            }
+
             logAction(string.Format("=== Unit Tests Complete: {0} Passed, {1} Failed ===", passed, failed));
             if (failed > 0)
             {

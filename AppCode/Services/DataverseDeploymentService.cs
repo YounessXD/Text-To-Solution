@@ -2685,11 +2685,28 @@ namespace DataverseAI.TextToSolution.AppCode.Services
                 h.Remove();
                 removedAny = true;
 
-                // Clean up empty <event> container when its last handler is removed
+                // Clean up empty <event> container AND empty <events> parent (FormXML XSD forbids empty <events/>)
                 if (evElem != null && (handlersContainer == null || !handlersContainer.Elements().Any(x => x.Name.LocalName.Equals("Handler", StringComparison.OrdinalIgnoreCase))))
                 {
+                    var eventsContainer = evElem.Parent;
                     evElem.Remove();
+                    if (eventsContainer != null &&
+                        eventsContainer.Name.LocalName.Equals("events", StringComparison.OrdinalIgnoreCase) &&
+                        !eventsContainer.Elements().Any(x => x.Name.LocalName.Equals("event", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        eventsContainer.Remove();
+                    }
                 }
+            }
+
+            // Defensive cleanup: ensure no empty <events/> elements remain in FormXML
+            if (removedAny)
+            {
+                var emptyEvents = doc.Descendants()
+                    .Where(e => e.Name.LocalName.Equals("events", StringComparison.OrdinalIgnoreCase) &&
+                                !e.Elements().Any(x => x.Name.LocalName.Equals("event", StringComparison.OrdinalIgnoreCase)))
+                    .ToList();
+                foreach (var ee in emptyEvents) ee.Remove();
             }
 
             if (table != null && table.ClientScripts != null)
