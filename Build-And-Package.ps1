@@ -101,7 +101,37 @@ $package = Get-ChildItem "$nupkgDir\DataverseAI.TextToSolution.$nuspecVer.nupkg"
 if (-not $package) {
     $package = Get-ChildItem "$nupkgDir\*.nupkg" | Sort-Object LastWriteTime -Descending | Select-Object -First 1
 }
-Write-Host "  -> Package created: $($package.FullName)" -ForegroundColor Green
+
+# Upgrade packaged nuspec metadata inside .nupkg to modern NuGet.org tags (<icon> + <readme>)
+# (Older local nuget.exe 5.2 rejects <icon>/<readme> during local pack even though images/icon.png & README.md are packed)
+Add-Type -AssemblyName System.IO.Compression
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$zip = [System.IO.Compression.ZipFile]::Open($package.FullName, [System.IO.Compression.ZipArchiveMode]::Update)
+try {
+    $nuspecEntry = $zip.GetEntry("DataverseAI.TextToSolution.nuspec")
+    if ($nuspecEntry) {
+        $sr = New-Object System.IO.StreamReader($nuspecEntry.Open(), [System.Text.Encoding]::UTF8)
+        $nuspecContent = $sr.ReadToEnd()
+        $sr.Dispose()
+
+        $nuspecContent = [regex]::Replace(
+            $nuspecContent,
+            '<iconUrl>[^<]*</iconUrl>',
+            "<icon>images/icon.png</icon>`r`n    <readme>README.md</readme>"
+        )
+
+        $nuspecEntry.Delete()
+        $newEntry = $zip.CreateEntry("DataverseAI.TextToSolution.nuspec", [System.IO.Compression.CompressionLevel]::Optimal)
+        $sw = New-Object System.IO.StreamWriter($newEntry.Open(), (New-Object System.Text.UTF8Encoding($false)))
+        $sw.Write($nuspecContent)
+        $sw.Dispose()
+    }
+}
+finally {
+    $zip.Dispose()
+}
+
+Write-Host "  -> Package created (with embedded <icon> & <readme>): $($package.FullName)" -ForegroundColor Green
 
 Write-Host "`n==================================================" -ForegroundColor Cyan
 Write-Host "  ALL DONE! (v$nuspecVer)" -ForegroundColor Cyan
