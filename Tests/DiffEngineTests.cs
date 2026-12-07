@@ -598,7 +598,7 @@ namespace DataverseAI.TextToSolution.Tests
                     "Unit Test History",
                     histTable.SchemaName,
                     histTable.DisplayName,
-                    "AI Copilot Patch",
+                    "AI Assistant Patch",
                     "Make section 3 columns and rename Code",
                     new List<string> { "Renamed dxc_code", "Changed sec_general to 3 columns", "Updated ViewColumns" },
                     beforeSnap,
@@ -966,6 +966,55 @@ namespace DataverseAI.TextToSolution.Tests
             {
                 SolutionHistoryService.ClearHistory(expTestSol);
                 try { if (System.IO.File.Exists(tempSnapFile)) System.IO.File.Delete(tempSnapFile); } catch { }
+            }
+
+            // Test 18: Multi-Turn Conversational AI Assistant History & AssistantMessage Contract
+            try
+            {
+                var convTable = CreateBaselineTable();
+                var convPlan = new SolutionPlan { Tables = new List<TablePlan> { convTable } };
+                var history = new List<AssistantChatTurn>
+                {
+                    new AssistantChatTurn
+                    {
+                        Role = "user",
+                        Message = "Put Code and Statut side by side in Général"
+                    },
+                    new AssistantChatTurn
+                    {
+                        Role = "assistant",
+                        Message = "I placed Code on the left and Statut on the right in Général.",
+                        OutcomeSummary = "Deployed 1 change(s) [Commit #12]: Update section sec_general to 2 columns"
+                    }
+                };
+
+                string convPrompt = ScopePromptBuilder.BuildMainFormPrompt(
+                    convTable,
+                    convPlan.Tables,
+                    "dxc",
+                    "now move Statut to the left instead",
+                    new[] { "Main Form" },
+                    history);
+                string convSchema = ScopePromptBuilder.GetMainFormJsonSchema();
+
+                assert(convPrompt.Contains("CONVERSATION HISTORY FOR THIS TABLE") &&
+                       convPrompt.Contains("Put Code and Statut side by side") &&
+                       convPrompt.Contains("Commit #12") &&
+                       convPrompt.Contains("now move Statut to the left instead") &&
+                       convSchema.Contains("\"assistantMessage\""),
+                    "Test 18a: ScopePromptBuilder injects multi-turn conversation history, outcome annotations, and assistantMessage schema");
+
+                string qaJson = "{ \"targetTable\": \"dxc_account\", \"assistantMessage\": \"Currently sec_general has Nom, Code, and Statut in 1 column.\", \"mainForm\": { \"tabs\": [] }, \"atomicOperations\": [], \"clarifications\": [] }";
+                var parsedQa = Newtonsoft.Json.JsonConvert.DeserializeObject<MainFormDesiredStateResponse>(qaJson);
+                var qaDiff = DiffEngine.ComputeMainFormDiff(convTable, parsedQa);
+                assert(parsedQa != null &&
+                       parsedQa.AssistantMessage.Contains("sec_general") &&
+                       qaDiff.Count == 0,
+                    "Test 18b: Pure Q&A conversational turn deserializes assistantMessage and produces 0 Dataverse diffs");
+            }
+            catch (Exception ex)
+            {
+                assert(false, "Test 18 Exception: " + ex.Message);
             }
 
             logAction(string.Format("=== Unit Tests Complete: {0} Passed, {1} Failed ===", passed, failed));

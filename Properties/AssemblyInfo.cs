@@ -1,17 +1,18 @@
 using System.Reflection;
 using System.Runtime.InteropServices;
 
-[assembly: AssemblyTitle("DataverseAI.TextToSolution")]
-[assembly: AssemblyDescription("Generate and deploy Dataverse solutions, tables, and columns directly from natural language using AI (Gemini 3.5 Flash Lite & Claude).")]
+[assembly: AssemblyTitle("Text-to-Solution AI")]
+[assembly: AssemblyDescription("Build and modify Microsoft Dataverse / Dynamics 365 solutions from natural language in XrmToolBox with surgical FormXML/View/Business Rule patching and version rollback.")]
 [assembly: AssemblyConfiguration("")]
-[assembly: AssemblyCompany("Dataverse Community")]
-[assembly: AssemblyProduct("TextToSolution AI")]
-[assembly: AssemblyCopyright("Copyright © 2026")]
+[assembly: AssemblyCompany("Youness BARKA")]
+[assembly: AssemblyProduct("Text-to-Solution AI for XrmToolBox")]
+[assembly: AssemblyCopyright("Copyright © 2026 Youness BARKA")]
 [assembly: AssemblyTrademark("")]
 [assembly: AssemblyCulture("")]
 
 [assembly: ComVisible(false)]
 [assembly: Guid("b294e5a1-7788-466f-b2b9-e4a8a071d234")]
 
-[assembly: AssemblyVersion("1.0.0.2")]
-[assembly: AssemblyFileVersion("1.0.0.2")]
+// IMPORTANT: AssemblyVersion & AssemblyFileVersion MUST strictly match <version> in DataverseAI.TextToSolution.nuspec
+[assembly: AssemblyVersion("1.2026.12.1")]
+[assembly: AssemblyFileVersion("1.2026.12.1")]

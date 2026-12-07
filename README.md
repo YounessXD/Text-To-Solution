@@ -1,120 +1,83 @@
-# Text-to-Solution AI — XrmToolBox Plugin
+<p align="center">
+  <img src="https://raw.githubusercontent.com/YounessXD/Text-To-Solution/main/Resources/icon.png" alt="Text-to-Solution AI" width="88" height="88" />
+</p>
 
-> Transform natural language prompts into complete Microsoft Dataverse solutions, tables, columns, and relationships in seconds using Google Gemini and Anthropic Claude.
+<h1 align="center">Text-to-Solution AI</h1>
 
----
+<p align="center">
+  An XrmToolBox plugin for building and modifying Microsoft Dataverse / Dynamics 365 solutions from natural language.
+</p>
 
-## 🌟 Overview
+<p align="center">
+  <a href="https://www.xrmtoolbox.com/"><img src="https://img.shields.io/badge/XrmToolBox-Plugin-0078D4?style=flat-square" alt="XrmToolBox" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-green?style=flat-square" alt="MIT License" /></a>
+  <img src="https://img.shields.io/badge/.NET%20Framework-4.8-512BD4?style=flat-square" alt=".NET 4.8" />
+</p>
 
-**Text-to-Solution AI** is an [XrmToolBox](https://www.xrmtoolbox.com) plugin designed for Microsoft Dataverse and Dynamics 365 makers, architects, and developers.
+## What It Does
 
-Instead of manually clicking through the Power Apps maker portal to create solutions, tables, primary columns, custom fields, choice option sets, and lookups, you simply describe what you want in plain English (or select a pre-built template):
+**Text-to-Solution AI** connects to your active XrmToolBox Dataverse connection (`IOrganizationService`) and lets you create new solutions or update existing unmanaged solutions using Google Gemini or Anthropic Claude (bring your own API key).
 
-> *"Create a Fleet Management solution. Include a Vehicle table (License Plate, Model, Year, VIN, Status: Active/Maintenance/Retired) and a Maintenance Record table (Service Date, Cost, Description, Service Type: Oil/Tires/Inspection/Repair) linked to the Vehicle."*
+Every AI-proposed change goes through a local schema validator and diff engine, opens in a review dialog before touching CRM, and saves a before/after snapshot so you can roll back if something goes wrong.
 
-The AI translates your prompt into an enterprise-grade Dataverse schema, allows you to review and customize every table and column in an interactive visual tree, and deploys it straight into your connected Dataverse environment with a single click.
+## Features
 
----
+- **Generate new solutions:** Describe tables, columns (Text, Multiline, Choice, Money, Whole Number, Decimal, DateTime, Boolean, Lookup), and 1:N relationships, review the generated tree, and deploy directly to Dataverse.
+- **Modify existing unmanaged solutions:** Load any unmanaged solution from your connected org to inspect its tables, Main Forms, public views, native Business Rules, and JS web resources.
+- **Per-table conversation history:** Follow up on previous prompts in context (for example, adjusting column placement or changing a condition) or cancel a preview and ask for a revision.
+- **Surgical FormXML and View patching:** Updates sections, column counts, field rows, subgrids, view column order, sorting, and FetchXML filters while preserving untouched `<header>`, `<footer>`, `<formLibraries>`, and `<Navigation>` nodes.
+- **Native Business Rules (WF4 XAML):** Compiles conditional logic (`IF / THEN / ELSE` visibility, lock, requirement level, set value, error messages) into native Dynamics 365 `workflow` (`category = 2`) XAML compatible with the CRM Business Rule Designer.
+- **Version history, rollback, and snapshots:** Tracks before/after snapshots (Form XML, SavedQuery Views, JS web resources, attribute labels, and Business Rules) with 1-click restore and portable `.dvsnap.json` export/import.
+- **Gemini and Claude support (BYOK):** Supports the latest Google Gemini and Anthropic Claude models, plus a **Fetch Models** button in Settings to pull live model lists directly from your API key. Keys are stored locally through XrmToolBox's `SettingsManager`.
 
-## 🚀 Key Features
-
-1. **Multi-Model AI Engine**:
-   - **Google Gemini**: Uses your exact preferred model `gemini-3.5-flash-lite` (with support for `gemini-2.5-flash` and `gemini-2.5-pro`).
-   - **Anthropic Claude**: Supports `claude-3-5-sonnet-20241022` and `claude-3-5-haiku-20241022`.
-   - Secure local API key storage (persisted across sessions via XrmToolBox's `SettingsManager`).
-
-2. **Interactive 3-Tab Architecture**:
-   - **Tab 1: 💬 AI Chat Assistant**: Conversational prompt input, starter templates (Fleet, Gym, Events, HR, IT Assets), and chat history.
-   - **Tab 2: 📋 Schema Review & Architecture**: Full hierarchical `TreeView` of the proposed Solution, Tables, Columns (with data types, required flags, choice options), and Relationships. You can uncheck items you don't want or edit the Solution name and publisher prefix directly.
-   - **Tab 3: 🚀 Live Deployment Logs**: Real-time step-by-step progress bar and color-coded log console (`[INFO]`, `[SUCCESS]`, `[WARNING]`, `[ERROR]`).
-
-3. **Dataverse SDK Deployment (`IOrganizationService`)**:
-   - Natively uses your active XrmToolBox environment connection without requiring extra OAuth tokens, app registrations, or CORS configuration.
-   - Creates/verifies Publisher with custom prefix (e.g. `ai_` or your choice).
-   - Creates/verifies Solution.
-   - Creates Tables (`CreateEntityRequest`) with Primary Name column.
-   - Creates Columns (`CreateAttributeRequest`) supporting:
-     - Text (`StringAttributeMetadata`)
-     - Multiline Text (`MemoAttributeMetadata`)
-     - Whole Number (`IntegerAttributeMetadata`)
-     - Decimal (`DecimalAttributeMetadata`)
-     - Money / Currency (`MoneyAttributeMetadata`)
-     - Date & Time (`DateTimeAttributeMetadata`)
-     - Date Only (`DateTimeAttributeMetadata`)
-     - Two Options / Yes-No (`BooleanAttributeMetadata`)
-     - Choices / OptionSet (`PicklistAttributeMetadata`)
-   - Creates 1:N / Lookup Relationships (`CreateOneToManyRequest`).
-   - Adds all components to the solution (`AddSolutionComponentRequest`).
-   - Automatically publishes customizations (`PublishAllXmlRequest`).
-
-4. **Schema Export & Import**:
-   - Export generated schemas to formatted `.json` files.
-   - Import existing `.json` schemas to reuse or share with colleagues.
-
----
-
-## 📁 Project Structure
+## How It Works
 
 ```
-xmltoolbox/
-  ├── AppCode/
-  │   ├── Helpers/
-  │   │   ├── PromptTemplates.cs      # System prompts & Dataverse schema guidelines
-  │   │   └── SchemaJsonParser.cs     # Robust JSON extractor & serializer
-  │   ├── Models/
-  │   │   ├── PluginSettings.cs       # AI keys & publisher default configurations
-  │   │   └── SolutionPlan.cs         # Schema DTOs (Solution, Table, Attribute, Relationship)
-  │   └── Services/
-  │       ├── AiService.cs            # Gemini & Claude HTTP API clients
-  │       └── DataverseDeploymentService.cs # Dataverse SDK execution engine
-  ├── Forms/
-  │   └── SettingsDialog.cs           # Configuration modal for API keys & models
-  ├── TextToSolutionPlugin.cs         # XrmToolBox Plugin entry (PluginBase & MEF exports)
-  ├── TextToSolutionControl.cs        # Main 3-Tab WinForms UserControl
-  ├── DataverseAI.TextToSolution.csproj # MSBuild project file
-  ├── DataverseAI.TextToSolution.nuspec # NuGet packaging specification
-  ├── Build-And-Package.ps1          # 1-click build, local install & nupkg creation script
-  └── README.md
+User Prompt + Table Context
+        |
+        v
+  ScopePromptBuilder (Live FormXML, Views, Rules, JS & Chat History)
+        |
+        v
+  Gemini / Claude API
+        |
+        v
+  ModificationValidator -> DiffEngine (Typed ChangeSet)
+        |
+        v
+  DiffPreviewDialog (Manual Review & Confirm)
+        |
+        v
+  DataverseDeploymentService (Surgical XML / WF4 XAML / SDK)
+        |
+        v
+  SolutionHistoryService (Before/After Snapshots & Rollback)
 ```
 
----
+## Installation
 
-## 🛠️ How to Test Locally in XrmToolBox Right Now
+### From XrmToolBox Tool Library
+1. Open **XrmToolBox** and go to **Configuration > Tool Library**.
+2. Search for **Text-to-Solution AI** and click **Install**.
+3. Connect to your Dataverse / Dynamics 365 environment and launch the tool.
+4. Click **Settings**, select **Google Gemini** or **Anthropic Claude**, enter your API key, and click **Test AI Connection** then **Save**.
 
-The plugin is already compiled and deployed to your local XrmToolBox plugins directory!
+### Building From Source
+Requirements: Windows, `.NET Framework 4.8`, PowerShell, and `nuget.exe`.
 
-1. If XrmToolBox is currently open, **close it and reopen it**.
-2. Click **Connect** in XrmToolBox and select your target Dataverse environment.
-3. Open **Tools** or search for **"Text-to-Solution AI"**.
-4. Click **AI Settings (Gemini / Claude)** on the top toolbar:
-   - Select **Google Gemini** (pre-set to `gemini-3.5-flash-lite`) or **Anthropic Claude**.
-   - Paste your API key and click **Test AI Connection**.
-   - Click **Save**.
-5. Select a prompt template or type your requirement in the chat box, then click **Generate Solution Schema**.
-6. Switch to the **Schema Review** tab to inspect the tables and columns.
-7. Click **Confirm & Deploy to Dataverse**!
-
----
-
-## 📦 How to Publish to the XrmToolBox Tool Library
-
-To publish your tool to the official XrmToolBox Tool Library (shown in your screenshot):
-
-### Step 1: Create a NuGet.org Account
-If you don't already have one, create an account on [nuget.org](https://www.nuget.org) and generate an API key from [nuget.org/account/apikeys](https://www.nuget.org/account/apikeys).
-
-### Step 2: Build & Pack the NuGet Package
-Run the included PowerShell script in this directory:
 ```powershell
+# Build Release DLL, deploy to local XrmToolBox Plugins folder, and create .nupkg
 .\Build-And-Package.ps1
-```
-This produces `nupkg\DataverseAI.TextToSolution.1.0.0.nupkg`.
 
-### Step 3: Push to NuGet.org
-Run:
-```powershell
-nuget push nupkg\DataverseAI.TextToSolution.1.0.0.nupkg -ApiKey YOUR_NUGET_KEY -Source https://api.nuget.org/v3/index.json
+# Run unit tests (DiffEngine, Validator, and XML patcher round-trip tests)
+.\run-tests.ps1
 ```
 
-### Step 4: Indexing in XrmToolBox
-Because the package has the tag `XrmToolBox` in its `.nuspec`, the official XrmToolBox Tool Library repository automatically indexes it. Once indexed, every XrmToolBox user worldwide can find, install, and update your tool directly from the **Tool Library** tab in XrmToolBox!
+## Author
+
+- **Youness BARKA** ([yns.barka@gmail.com](mailto:yns.barka@gmail.com))
+- Issues & feedback: [github.com/YounessXD/Text-To-Solution/issues](https://github.com/YounessXD/Text-To-Solution/issues)
+
+## License
+
+MIT License. See [LICENSE](LICENSE) for details.

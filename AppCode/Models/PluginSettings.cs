@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 
 namespace DataverseAI.TextToSolution.AppCode.Models
 {
@@ -12,7 +12,7 @@ namespace DataverseAI.TextToSolution.AppCode.Models
             GeminiThinkingLevel = "HIGH";
 
             ClaudeApiKey = string.Empty;
-            ClaudeModel = "claude-3-5-sonnet-20241022";
+            ClaudeModel = "claude-sonnet-5-5";
 
             DefaultPublisherPrefix = "ai";
             DefaultPublisherName = "AI Architect";

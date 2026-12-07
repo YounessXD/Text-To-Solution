@@ -106,7 +106,7 @@ namespace DataverseAI.TextToSolution.AppCode.Services
         public string SolutionDisplayName { get; set; }
         public string TargetTableLogicalName { get; set; }
         public string TargetTableDisplayName { get; set; }
-        public string OperationType { get; set; } // "Baseline Load", "AI Copilot Deploy", "Solution Deploy", "Manual Checkpoint", "Rollback / Restore"
+        public string OperationType { get; set; } // "Baseline Load", "AI Assistant Deploy", "Solution Deploy", "Manual Checkpoint", "Rollback / Restore"
         public string UserPrompt { get; set; }
         public List<string> ChangeDescriptions { get; set; }
         public TableStateSnapshot BeforeState { get; set; }
@@ -124,7 +124,7 @@ namespace DataverseAI.TextToSolution.AppCode.Services
             SolutionDisplayName = string.Empty;
             TargetTableLogicalName = string.Empty;
             TargetTableDisplayName = string.Empty;
-            OperationType = "AI Copilot Deploy";
+            OperationType = "AI Assistant Deploy";
             UserPrompt = string.Empty;
             ChangeDescriptions = new List<string>();
             BeforeState = new TableStateSnapshot();
@@ -509,7 +509,7 @@ namespace DataverseAI.TextToSolution.AppCode.Services
                 SolutionDisplayName = !string.IsNullOrWhiteSpace(solutionDisplayName) ? solutionDisplayName : solKey,
                 TargetTableLogicalName = targetTableLogicalName ?? string.Empty,
                 TargetTableDisplayName = !string.IsNullOrWhiteSpace(targetTableDisplayName) ? targetTableDisplayName : (targetTableLogicalName ?? string.Empty),
-                OperationType = !string.IsNullOrWhiteSpace(operationType) ? operationType : "AI Copilot Deploy",
+                OperationType = !string.IsNullOrWhiteSpace(operationType) ? operationType : "AI Assistant Deploy",
                 UserPrompt = userPrompt ?? string.Empty,
                 ChangeDescriptions = changeDescriptions != null ? changeDescriptions.ToList() : new List<string>(),
                 BeforeState = beforeState ?? new TableStateSnapshot(),

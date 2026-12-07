@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Drawing;
 using System.Windows.Forms;
 using DataverseAI.TextToSolution.AppCode.Models;
@@ -11,11 +11,13 @@ namespace DataverseAI.TextToSolution.Forms
         private ComboBox _cboProvider;
         private TextBox _txtGeminiKey;
         private ComboBox _cboGeminiModel;
+        private Button _btnFetchGeminiModels;
         private ComboBox _cboGeminiThinking;
         private CheckBox _chkShowGeminiKey;
 
         private TextBox _txtClaudeKey;
         private ComboBox _cboClaudeModel;
+        private Button _btnFetchClaudeModels;
         private CheckBox _chkShowClaudeKey;
 
         private TextBox _txtPrefix;
@@ -36,7 +38,7 @@ namespace DataverseAI.TextToSolution.Forms
         private void InitializeComponent()
         {
             this.Text = "AI Solution Architect — Configuration";
-            this.Size = new Size(540, 560);
+            this.Size = new Size(560, 620);
             this.StartPosition = FormStartPosition.CenterParent;
             this.FormBorderStyle = FormBorderStyle.FixedDialog;
             this.MaximizeBox = false;
@@ -77,10 +79,46 @@ namespace DataverseAI.TextToSolution.Forms
             layoutGemini.Controls.Add(_chkShowGeminiKey, 1, 1);
 
             layoutGemini.Controls.Add(new Label { Text = "Model Name:", AutoSize = true, Anchor = AnchorStyles.Left }, 0, 2);
-            _cboGeminiModel = new ComboBox { Dock = DockStyle.Fill };
-            _cboGeminiModel.Items.AddRange(new object[] { "gemini-3.5-flash-lite", "gemini-2.5-flash", "gemini-2.5-pro" });
+            var pnlGeminiModelRow = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, AutoSize = true, Margin = new Padding(0) };
+            pnlGeminiModelRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            pnlGeminiModelRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 112F));
+
+            _cboGeminiModel = new ComboBox { Dock = DockStyle.Fill, Margin = new Padding(0, 2, 6, 2) };
+            _cboGeminiModel.Items.AddRange(new object[]
+            {
+                "gemini-3.5-flash-lite",
+                "gemini-3.8-flash",
+                "gemini-3.6-flash",
+                "gemini-3.1-pro",
+                "gemini-3.1-flash-lite",
+                "gemini-3-flash",
+                "gemini-4-hydrogen",
+                "gemini-4-neon",
+                "gemini-4-carbon",
+                "gemini-4-argon",
+                "gemini-2.5-flash",
+                "gemini-2.5-pro",
+                "gemini-2.5-flash-lite"
+            });
             _cboGeminiModel.Text = "gemini-3.5-flash-lite";
-            layoutGemini.Controls.Add(_cboGeminiModel, 1, 2);
+
+            _btnFetchGeminiModels = new Button
+            {
+                Text = "🔄 Fetch Models",
+                Dock = DockStyle.Fill,
+                Height = 24,
+                BackColor = Color.FromArgb(243, 244, 246),
+                FlatStyle = FlatStyle.Flat,
+                Font = new Font("Segoe UI", 8.25F, FontStyle.Regular),
+                Cursor = Cursors.Hand,
+                Margin = new Padding(0, 1, 0, 1)
+            };
+            _btnFetchGeminiModels.FlatAppearance.BorderColor = Color.FromArgb(209, 213, 219);
+            _btnFetchGeminiModels.Click += BtnFetchGeminiModels_Click;
+
+            pnlGeminiModelRow.Controls.Add(_cboGeminiModel, 0, 0);
+            pnlGeminiModelRow.Controls.Add(_btnFetchGeminiModels, 1, 0);
+            layoutGemini.Controls.Add(pnlGeminiModelRow, 1, 2);
 
             layoutGemini.Controls.Add(new Label { Text = "Thinking Level:", AutoSize = true, Anchor = AnchorStyles.Left }, 0, 3);
             _cboGeminiThinking = new ComboBox { Dock = DockStyle.Fill, DropDownStyle = ComboBoxStyle.DropDownList };
@@ -90,7 +128,7 @@ namespace DataverseAI.TextToSolution.Forms
 
             var lblGeminiHint = new Label
             {
-                Text = "Note: Uses your preferred exact model 'gemini-3.5-flash-lite'.\nThinking level controls reasoning depth (HIGH = best reasoning, LOW = fast, OFF = standard).\nGet free key at: https://aistudio.google.com",
+                Text = "Default: gemini-3.5-flash-lite (high free-tier quota). Click 'Fetch Models' to load all live models for your key, or type any model ID.\nThinking level controls reasoning depth (HIGH = best reasoning, LOW = fast, OFF = standard).\nGet a Gemini API key at: https://aistudio.google.com",
                 ForeColor = Color.DimGray,
                 AutoSize = true,
                 Margin = new Padding(0, 6, 0, 4)
@@ -114,10 +152,49 @@ namespace DataverseAI.TextToSolution.Forms
             layoutClaude.Controls.Add(_chkShowClaudeKey, 1, 1);
 
             layoutClaude.Controls.Add(new Label { Text = "Model Name:", AutoSize = true, Anchor = AnchorStyles.Left }, 0, 2);
-            _cboClaudeModel = new ComboBox { Dock = DockStyle.Fill };
-            _cboClaudeModel.Items.AddRange(new object[] { "claude-3-5-sonnet-20241022", "claude-3-5-haiku-20241022" });
-            _cboClaudeModel.Text = "claude-3-5-sonnet-20241022";
-            layoutClaude.Controls.Add(_cboClaudeModel, 1, 2);
+            var pnlClaudeModelRow = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, AutoSize = true, Margin = new Padding(0) };
+            pnlClaudeModelRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            pnlClaudeModelRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 112F));
+
+            _cboClaudeModel = new ComboBox { Dock = DockStyle.Fill, Margin = new Padding(0, 2, 6, 2) };
+            _cboClaudeModel.Items.AddRange(new object[]
+            {
+                "claude-sonnet-5-5",
+                "claude-opus-5-5",
+                "claude-fable-5-2",
+                "claude-haiku-5-5",
+                "claude-sonnet-4-6",
+                "claude-opus-4-6",
+                "claude-haiku-4-5"
+            });
+            _cboClaudeModel.Text = "claude-sonnet-5-5";
+
+            _btnFetchClaudeModels = new Button
+            {
+                Text = "🔄 Fetch Models",
+                Dock = DockStyle.Fill,
+                Height = 24,
+                BackColor = Color.FromArgb(243, 244, 246),
+                FlatStyle = FlatStyle.Flat,
+                Font = new Font("Segoe UI", 8.25F, FontStyle.Regular),
+                Cursor = Cursors.Hand,
+                Margin = new Padding(0, 1, 0, 1)
+            };
+            _btnFetchClaudeModels.FlatAppearance.BorderColor = Color.FromArgb(209, 213, 219);
+            _btnFetchClaudeModels.Click += BtnFetchClaudeModels_Click;
+
+            pnlClaudeModelRow.Controls.Add(_cboClaudeModel, 0, 0);
+            pnlClaudeModelRow.Controls.Add(_btnFetchClaudeModels, 1, 0);
+            layoutClaude.Controls.Add(pnlClaudeModelRow, 1, 2);
+
+            var lblClaudeHint = new Label
+            {
+                Text = "Default: claude-sonnet-5-5. Click 'Fetch Models' to load all live models for your Anthropic key, or type any model ID.\nGet a Claude API key at: https://console.anthropic.com",
+                ForeColor = Color.DimGray,
+                AutoSize = true,
+                Margin = new Padding(0, 6, 0, 4)
+            };
+            layoutClaude.Controls.Add(lblClaudeHint, 1, 3);
 
             grpClaude.Controls.Add(layoutClaude);
             mainPanel.Controls.Add(grpClaude);
@@ -169,7 +246,7 @@ namespace DataverseAI.TextToSolution.Forms
             _cboGeminiThinking.Text = string.IsNullOrWhiteSpace(CurrentSettings.GeminiThinkingLevel) ? "HIGH" : CurrentSettings.GeminiThinkingLevel;
 
             _txtClaudeKey.Text = CurrentSettings.ClaudeApiKey ?? string.Empty;
-            _cboClaudeModel.Text = string.IsNullOrWhiteSpace(CurrentSettings.ClaudeModel) ? "claude-3-5-sonnet-20241022" : CurrentSettings.ClaudeModel;
+            _cboClaudeModel.Text = string.IsNullOrWhiteSpace(CurrentSettings.ClaudeModel) ? "claude-sonnet-5-5" : CurrentSettings.ClaudeModel;
 
             _txtPrefix.Text = string.IsNullOrWhiteSpace(CurrentSettings.DefaultPublisherPrefix) ? "ai" : CurrentSettings.DefaultPublisherPrefix;
             _txtPublisherName.Text = string.IsNullOrWhiteSpace(CurrentSettings.DefaultPublisherName) ? "AI Architect" : CurrentSettings.DefaultPublisherName;
@@ -179,6 +256,110 @@ namespace DataverseAI.TextToSolution.Forms
 
         private void UpdateProviderVisibility()
         {
+        }
+
+        private async void BtnFetchGeminiModels_Click(object sender, EventArgs e)
+        {
+            string key = _txtGeminiKey.Text.Trim();
+            if (string.IsNullOrWhiteSpace(key))
+            {
+                MessageBox.Show(this, "Please enter your Gemini API Key first to fetch available models.", "API Key Required", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                _txtGeminiKey.Focus();
+                return;
+            }
+
+            _btnFetchGeminiModels.Enabled = false;
+            _btnFetchGeminiModels.Text = "Loading...";
+            try
+            {
+                var aiService = new AiService();
+                var models = await aiService.FetchAvailableGeminiModelsAsync(key);
+                if (models != null && models.Count > 0)
+                {
+                    string currentSelection = _cboGeminiModel.Text.Trim();
+                    _cboGeminiModel.Items.Clear();
+                    foreach (var m in models)
+                    {
+                        _cboGeminiModel.Items.Add(m);
+                    }
+
+                    if (!string.IsNullOrWhiteSpace(currentSelection))
+                    {
+                        _cboGeminiModel.Text = currentSelection;
+                    }
+                    else
+                    {
+                        _cboGeminiModel.SelectedIndex = 0;
+                    }
+
+                    MessageBox.Show(this, string.Format("Loaded {0} available Gemini text models from Google AI.", models.Count), "Models Updated", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                }
+                else
+                {
+                    MessageBox.Show(this, "No compatible text generation models were returned for this API key.", "No Models Found", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                }
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, "Could not fetch Gemini models:\n\n" + ex.Message, "Fetch Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+            finally
+            {
+                _btnFetchGeminiModels.Enabled = true;
+                _btnFetchGeminiModels.Text = "🔄 Fetch Models";
+            }
+        }
+
+        private async void BtnFetchClaudeModels_Click(object sender, EventArgs e)
+        {
+            string key = _txtClaudeKey.Text.Trim();
+            if (string.IsNullOrWhiteSpace(key))
+            {
+                MessageBox.Show(this, "Please enter your Claude API Key first to fetch available models.", "API Key Required", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                _txtClaudeKey.Focus();
+                return;
+            }
+
+            _btnFetchClaudeModels.Enabled = false;
+            _btnFetchClaudeModels.Text = "Loading...";
+            try
+            {
+                var aiService = new AiService();
+                var models = await aiService.FetchAvailableClaudeModelsAsync(key);
+                if (models != null && models.Count > 0)
+                {
+                    string currentSelection = _cboClaudeModel.Text.Trim();
+                    _cboClaudeModel.Items.Clear();
+                    foreach (var m in models)
+                    {
+                        _cboClaudeModel.Items.Add(m);
+                    }
+
+                    if (!string.IsNullOrWhiteSpace(currentSelection))
+                    {
+                        _cboClaudeModel.Text = currentSelection;
+                    }
+                    else
+                    {
+                        _cboClaudeModel.SelectedIndex = 0;
+                    }
+
+                    MessageBox.Show(this, string.Format("Loaded {0} available Claude models from Anthropic.", models.Count), "Models Updated", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                }
+                else
+                {
+                    MessageBox.Show(this, "No models were returned for this Anthropic API key.", "No Models Found", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                }
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, "Could not fetch Claude models:\n\n" + ex.Message, "Fetch Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+            finally
+            {
+                _btnFetchClaudeModels.Enabled = true;
+                _btnFetchClaudeModels.Text = "🔄 Fetch Models";
+            }
         }
 
         private async void BtnTest_Click(object sender, EventArgs e)
@@ -224,7 +405,7 @@ namespace DataverseAI.TextToSolution.Forms
             CurrentSettings.GeminiThinkingLevel = string.IsNullOrWhiteSpace(_cboGeminiThinking.Text) ? "HIGH" : _cboGeminiThinking.Text.Trim();
 
             CurrentSettings.ClaudeApiKey = _txtClaudeKey.Text.Trim();
-            CurrentSettings.ClaudeModel = string.IsNullOrWhiteSpace(_cboClaudeModel.Text) ? "claude-3-5-sonnet-20241022" : _cboClaudeModel.Text.Trim();
+            CurrentSettings.ClaudeModel = string.IsNullOrWhiteSpace(_cboClaudeModel.Text) ? "claude-sonnet-5-5" : _cboClaudeModel.Text.Trim();
 
             CurrentSettings.DefaultPublisherPrefix = string.IsNullOrWhiteSpace(_txtPrefix.Text) ? "ai" : _txtPrefix.Text.Trim().ToLowerInvariant();
             CurrentSettings.DefaultPublisherName = string.IsNullOrWhiteSpace(_txtPublisherName.Text) ? "AI Architect" : _txtPublisherName.Text.Trim();

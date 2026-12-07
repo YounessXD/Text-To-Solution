@@ -24,7 +24,7 @@ namespace DataverseAI.TextToSolution.Forms
 
         private void InitializeComponent()
         {
-            this.Text = "🔍 AI Copilot — Review Planned Changes";
+            this.Text = "🔍 AI Assistant — Review Planned Changes";
             this.Size = new Size(820, 580);
             this.StartPosition = FormStartPosition.CenterParent;
             this.FormBorderStyle = FormBorderStyle.Sizable;

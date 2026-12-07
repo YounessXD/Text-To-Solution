@@ -608,7 +608,7 @@ namespace DataverseAI.TextToSolution.AppCode.Helpers
             return ComponentAction.Update;
         }
 
-        public static SolutionPlan ApplyCopilotDelta(string rawJson, SolutionPlan currentPlan)
+        public static SolutionPlan ApplyAssistantDelta(string rawJson, SolutionPlan currentPlan)
         {
             if (currentPlan == null) currentPlan = new SolutionPlan();
             string cleaned = CleanJsonString(rawJson);
@@ -987,7 +987,7 @@ namespace DataverseAI.TextToSolution.AppCode.Helpers
                         }
                         else
                         {
-                            // Brand new table added via Copilot
+                            // Brand new table added via AI Assistant
                             try
                             {
                                 var newTable = tObj.ToObject<TablePlan>();
@@ -1027,7 +1027,7 @@ namespace DataverseAI.TextToSolution.AppCode.Helpers
             }
             catch (Exception ex)
             {
-                throw new InvalidOperationException("Failed to apply Copilot delta patch: " + ex.Message, ex);
+                throw new InvalidOperationException("Failed to apply AI Assistant delta patch: " + ex.Message, ex);
             }
 
             return currentPlan;

@@ -18,8 +18,30 @@ using ChangeType = DataverseAI.TextToSolution.AppCode.Models.Modification.Change
 
 namespace DataverseAI.TextToSolution
 {
-    public class TextToSolutionControl : PluginControlBase, IXrmToolBoxPluginControl
+    public class TextToSolutionControl : PluginControlBase, IXrmToolBoxPluginControl, IGitHubPlugin, IHelpPlugin, IAboutPlugin
     {
+        public string RepositoryName { get { return "Text-To-Solution"; } }
+        public string UserName { get { return "YounessXD"; } }
+        public string HelpUrl { get { return "https://github.com/YounessXD/Text-To-Solution#readme"; } }
+
+        public void ShowAboutDialog()
+        {
+            var ver = System.Reflection.Assembly.GetExecutingAssembly().GetName().Version;
+            string versionText = ver != null ? ver.ToString() : "1.2026.12.1";
+            string aboutMessage = string.Format(
+                "Text-to-Solution AI for XrmToolBox\n" +
+                "Version: {0}\n\n" +
+                "Conversational AI studio for Microsoft Dataverse & Dynamics 365:\n" +
+                "• Generate solutions, tables, columns & relationships from natural language\n" +
+                "• Surgically modify Main Forms, Views, JS & native Business Rules with diff previews\n" +
+                "• Version History, 1-click Rollback & portable snapshot export/import\n\n" +
+                "Author: Youness BARKA\n" +
+                "Contact: yns.barka@gmail.com\n" +
+                "GitHub: https://github.com/YounessXD/Text-To-Solution\n" +
+                "License: MIT License",
+                versionText);
+            MessageBox.Show(this, aboutMessage, "About Text-to-Solution AI", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
         private PluginSettings _settings;
         private SolutionPlan _currentPlan;
         private readonly AiService _aiService;
@@ -79,8 +101,9 @@ namespace DataverseAI.TextToSolution
         private Button _btnDeployFromSchema;
         private Button _btnCleanFromSchema;
 
-        // Copilot Controls
+        // AI Assistant Controls
         private Button _btnTargetTableDropdown;
+        private Button _btnNewAssistantChat;
         private ToolStripDropDown _popupTargetTable;
         private CheckedListBox _clbTargetTables;
         private CheckBox _chkScopeMainForm;
@@ -90,11 +113,14 @@ namespace DataverseAI.TextToSolution
         private CheckBox _chkScopeFormulas;
         private CheckBox _chkScopeJavaScript;
         private Label _lblScopeSummary;
-        private TextBox _txtCopilotPrompt;
-        private Button _btnApplyCopilot;
-        private Button _btnCopilotHistory;
-        private Label _lblCopilotStatus;
+        private RichTextBox _rtbAssistantChat;
+        private TextBox _txtAssistantPrompt;
+        private Button _btnApplyAssistant;
+        private Button _btnAssistantHistory;
+        private Label _lblAssistantStatus;
         private ContextMenuStrip _cmsQuickPrompts;
+        private readonly Dictionary<string, List<AssistantChatTurn>> _assistantConversations =
+            new Dictionary<string, List<AssistantChatTurn>>(StringComparer.OrdinalIgnoreCase);
 
         // Previews & Tree ContextMenu
         private TabControl _tcPreviews;
@@ -829,7 +855,7 @@ namespace DataverseAI.TextToSolution
             split.Panel1.Controls.Add(explorerCard);
 
             // =====================================================================
-            // RIGHT COLUMN: AI COPILOT (TOP) + LIVE INSPECTOR (BOTTOM)
+            // RIGHT COLUMN: AI ASSISTANT (TOP) + LIVE INSPECTOR (BOTTOM)
             // =====================================================================
             var splitRight = new SplitContainer
             {
@@ -841,8 +867,8 @@ namespace DataverseAI.TextToSolution
                 Panel2MinSize = 25
             };
 
-            var pnlCopilot = SetupCopilotPanel();
-            splitRight.Panel1.Controls.Add(pnlCopilot);
+            var pnlAssistant = SetupAssistantPanel();
+            splitRight.Panel1.Controls.Add(pnlAssistant);
 
             Panel inspectorBody;
             var inspectorCard = CreateCard("🔍 Live Table Inspector", null, out inspectorBody);
@@ -927,10 +953,10 @@ namespace DataverseAI.TextToSolution
             bool splitRightInitialized = false;
             splitRight.SizeChanged += (s, e) =>
             {
-                if (splitRightInitialized || splitRight.Height < 320) return;
+                if (splitRightInitialized || splitRight.Height < 360) return;
                 try
                 {
-                    int target = Math.Max(220, Math.Min(275, (int)(splitRight.Height * 0.45)));
+                    int target = Math.Max(310, Math.Min(430, (int)(splitRight.Height * 0.60)));
                     int maxDist = splitRight.Height - splitRight.Panel2MinSize - splitRight.SplitterWidth;
                     if (target >= splitRight.Panel1MinSize && target <= maxDist)
                     {
@@ -1079,11 +1105,11 @@ namespace DataverseAI.TextToSolution
             _pnlViewSettings.Controls.Add(flowStack);
         }
 
-        #region AI Copilot Panel & Visual Diff
+        #region AI Assistant Panel & Visual Diff
 
-        private Control SetupCopilotPanel()
+        private Control SetupAssistantPanel()
         {
-            // Target Table Dropdown Pill (placed cleanly in the Copilot Card header!)
+            // Target Table Dropdown Pill + New Chat button in the Assistant Card header
             _clbTargetTables = new CheckedListBox
             {
                 CheckOnClick = true,
@@ -1111,7 +1137,7 @@ namespace DataverseAI.TextToSolution
             };
             _popupTargetTable.Items.Add(host);
 
-            var pnlTargetHost = new Panel { Width = 300, Padding = new Padding(0, 4, 0, 4), BackColor = ColHeaderBg };
+            var pnlTargetHost = new Panel { Width = 370, Padding = new Padding(0, 4, 0, 4), BackColor = ColHeaderBg };
             _btnTargetTableDropdown = new Button
             {
                 Text = "🎯 Select Target Table...  ▼",
@@ -1130,10 +1156,29 @@ namespace DataverseAI.TextToSolution
                 if (_popupTargetTable.Visible) _popupTargetTable.Close();
                 else _popupTargetTable.Show(_btnTargetTableDropdown, 0, _btnTargetTableDropdown.Height);
             };
-            pnlTargetHost.Controls.Add(_btnTargetTableDropdown);
 
-            Panel copilotBody;
-            var copilotCard = CreateCard("💬 AI Copilot — Surgical Table Modifications", pnlTargetHost, out copilotBody);
+            var pnlHeaderSpacer = new Panel { Dock = DockStyle.Right, Width = 6, BackColor = ColHeaderBg };
+
+            _btnNewAssistantChat = new Button
+            {
+                Text = "🧹 New Chat",
+                Dock = DockStyle.Right,
+                Width = 92,
+                Font = new Font("Segoe UI", 8F, FontStyle.Bold),
+                ForeColor = ColMuted,
+                BackColor = Color.White,
+                FlatStyle = FlatStyle.Flat,
+                Cursor = Cursors.Hand
+            };
+            _btnNewAssistantChat.FlatAppearance.BorderColor = ColCardBorder;
+            _btnNewAssistantChat.Click += (s, e) => ClearAssistantConversationForCurrentTable();
+
+            pnlTargetHost.Controls.Add(_btnTargetTableDropdown);
+            pnlTargetHost.Controls.Add(pnlHeaderSpacer);
+            pnlTargetHost.Controls.Add(_btnNewAssistantChat);
+
+            Panel assistantBody;
+            var assistantCard = CreateCard("💬 AI Assistant — Conversational Table Studio", pnlTargetHost, out assistantBody);
 
             // Compact Scopes Strip
             var pnlScopes = new FlowLayoutPanel
@@ -1177,44 +1222,75 @@ namespace DataverseAI.TextToSolution
                 _chkScopeJavaScript
             });
 
-            // Spacious Prompt Input Box
-            var pnlPromptWrap = new Panel
+            // Multi-Turn Conversation Transcript (Fill)
+            var pnlChatWrap = new Panel
             {
                 Dock = DockStyle.Fill,
-                Padding = new Padding(10, 8, 10, 6),
+                Padding = new Padding(10, 8, 10, 4),
                 BackColor = Color.White
             };
-            _txtCopilotPrompt = new TextBox
+            var pnlChatBorder = new Panel
+            {
+                Dock = DockStyle.Fill,
+                Padding = new Padding(1),
+                BackColor = ColCardBorder
+            };
+            _rtbAssistantChat = new RichTextBox
+            {
+                Dock = DockStyle.Fill,
+                ReadOnly = true,
+                BorderStyle = BorderStyle.None,
+                BackColor = Color.FromArgb(250, 251, 253),
+                Font = new Font("Segoe UI", 9F, FontStyle.Regular),
+                ScrollBars = RichTextBoxScrollBars.Vertical,
+                DetectUrls = false
+            };
+            pnlChatBorder.Controls.Add(_rtbAssistantChat);
+            pnlChatWrap.Controls.Add(pnlChatBorder);
+
+            // Compact Message Input Box (Bottom, above Footer)
+            var pnlPromptWrap = new Panel
+            {
+                Dock = DockStyle.Bottom,
+                Height = 64,
+                Padding = new Padding(10, 4, 10, 4),
+                BackColor = Color.White
+            };
+            _txtAssistantPrompt = new TextBox
             {
                 Multiline = true,
                 ScrollBars = ScrollBars.Vertical,
                 Dock = DockStyle.Fill,
                 BorderStyle = BorderStyle.FixedSingle,
-                Font = new Font("Segoe UI", 9.5F, FontStyle.Regular),
-                Text = "Describe changes for the selected table (layout, views, filters, Business Rules, or JS events) — press Ctrl+Enter to plan..."
+                Font = new Font("Segoe UI", 9.25F, FontStyle.Regular),
+                Text = "Message AI Assistant (e.g. 'now move it to the left', or ask a question)... [Enter to send, Shift+Enter for new line]"
             };
-            _txtCopilotPrompt.GotFocus += (s, e) =>
+            _txtAssistantPrompt.GotFocus += (s, e) =>
             {
-                if (_txtCopilotPrompt.Text.StartsWith("Describe changes") || _txtCopilotPrompt.Text.StartsWith("Describe your desired"))
-                    _txtCopilotPrompt.Text = "";
+                if (_txtAssistantPrompt.Text.StartsWith("Message AI Assistant") ||
+                    _txtAssistantPrompt.Text.StartsWith("Describe changes") ||
+                    _txtAssistantPrompt.Text.StartsWith("Describe your desired"))
+                {
+                    _txtAssistantPrompt.Text = "";
+                }
             };
-            _txtCopilotPrompt.KeyDown += (s, e) =>
+            _txtAssistantPrompt.KeyDown += (s, e) =>
             {
-                if (e.KeyCode == Keys.Enter && e.Control)
+                if (e.KeyCode == Keys.Enter && (!e.Shift || e.Control))
                 {
                     e.Handled = true;
                     e.SuppressKeyPress = true;
-                    BtnApplyCopilot_Click(_btnApplyCopilot, EventArgs.Empty);
+                    BtnApplyAssistant_Click(_btnApplyAssistant, EventArgs.Empty);
                 }
             };
-            pnlPromptWrap.Controls.Add(_txtCopilotPrompt);
+            pnlPromptWrap.Controls.Add(_txtAssistantPrompt);
 
-            // Clean Action Footer (replaces the 6 overflowing chips with a tidy dropdown!)
+            // Clean Action Footer
             var pnlFooter = new Panel
             {
                 Dock = DockStyle.Bottom,
-                Height = 42,
-                Padding = new Padding(10, 4, 10, 8),
+                Height = 40,
+                Padding = new Padding(10, 2, 10, 8),
                 BackColor = Color.White
             };
 
@@ -1225,6 +1301,7 @@ namespace DataverseAI.TextToSolution
             AddQuickPromptItem("⚡ Native Business Rule (IF / THEN)", "Create a native Business Rule where if field equals value, show/hide or lock field: ");
             AddQuickPromptItem("👁️ Add / Filter View Column", "In the public view, place column at position 2 and filter where ");
             AddQuickPromptItem("🧹 Unbind Form Event / Remove JS", "Unbind onload/onchange event handler and remove JS function: ");
+            AddQuickPromptItem("❓ Explain Current Table Form & Rules", "Explain what sections, fields, business rules, and JS handlers currently exist on this table.");
             AddQuickPromptItem("❌ Remove Field from Form", "Remove field from form: ");
 
             var btnQuickPrompt = new Button
@@ -1241,9 +1318,9 @@ namespace DataverseAI.TextToSolution
             btnQuickPrompt.FlatAppearance.BorderColor = ColCardBorder;
             btnQuickPrompt.Click += (s, e) => _cmsQuickPrompts.Show(btnQuickPrompt, 0, btnQuickPrompt.Height);
 
-            _lblCopilotStatus = new Label
+            _lblAssistantStatus = new Label
             {
-                Text = "Ready.",
+                Text = "Ready — multi-turn context active.",
                 Dock = DockStyle.Fill,
                 TextAlign = ContentAlignment.MiddleLeft,
                 Padding = new Padding(10, 0, 8, 0),
@@ -1251,47 +1328,50 @@ namespace DataverseAI.TextToSolution
                 ForeColor = ColMuted
             };
 
-            _btnCopilotHistory = new Button
+            _btnAssistantHistory = new Button
             {
-                Text = "🕒 Undo / History",
+                Text = "🕒 History",
                 Dock = DockStyle.Right,
-                Width = 124,
+                Width = 96,
                 BackColor = Color.White,
                 ForeColor = ColPurple,
                 FlatStyle = FlatStyle.Flat,
                 Font = new Font("Segoe UI", 8.5F, FontStyle.Bold),
                 Cursor = Cursors.Hand
             };
-            _btnCopilotHistory.FlatAppearance.BorderColor = ColPurple;
-            _btnCopilotHistory.Click += (s, e) => OpenVersionHistoryDialog();
+            _btnAssistantHistory.FlatAppearance.BorderColor = ColPurple;
+            _btnAssistantHistory.Click += (s, e) => OpenVersionHistoryDialog();
 
             var pnlBtnSpacer = new Panel { Dock = DockStyle.Right, Width = 8 };
 
-            _btnApplyCopilot = new Button
+            _btnApplyAssistant = new Button
             {
-                Text = "✨ Plan & Preview Changes",
+                Text = "💬 Send",
                 Dock = DockStyle.Right,
-                Width = 195,
+                Width = 112,
                 BackColor = ColPrimary,
                 ForeColor = Color.White,
                 FlatStyle = FlatStyle.Flat,
                 Font = new Font("Segoe UI", 8.75F, FontStyle.Bold),
                 Cursor = Cursors.Hand
             };
-            _btnApplyCopilot.FlatAppearance.BorderSize = 0;
-            _btnApplyCopilot.Click += BtnApplyCopilot_Click;
+            _btnApplyAssistant.FlatAppearance.BorderSize = 0;
+            _btnApplyAssistant.Click += BtnApplyAssistant_Click;
 
-            pnlFooter.Controls.Add(_lblCopilotStatus);
+            pnlFooter.Controls.Add(_lblAssistantStatus);
             pnlFooter.Controls.Add(btnQuickPrompt);
-            pnlFooter.Controls.Add(_btnCopilotHistory);
+            pnlFooter.Controls.Add(_btnAssistantHistory);
             pnlFooter.Controls.Add(pnlBtnSpacer);
-            pnlFooter.Controls.Add(_btnApplyCopilot);
+            pnlFooter.Controls.Add(_btnApplyAssistant);
 
-            copilotBody.Controls.Add(pnlPromptWrap);
-            copilotBody.Controls.Add(pnlFooter);
-            copilotBody.Controls.Add(pnlScopes);
+            assistantBody.Controls.Add(pnlChatWrap);
+            assistantBody.Controls.Add(pnlPromptWrap);
+            assistantBody.Controls.Add(pnlFooter);
+            assistantBody.Controls.Add(pnlScopes);
 
-            return copilotCard;
+            RenderAssistantConversationForTable(null);
+
+            return assistantCard;
         }
 
         private CheckBox CreateScopeCheckBox(string text, bool isChecked)
@@ -1314,13 +1394,177 @@ namespace DataverseAI.TextToSolution
             var item = new ToolStripMenuItem(title);
             item.Click += (s, e) =>
             {
-                if (_txtCopilotPrompt.Text.StartsWith("Describe changes") || _txtCopilotPrompt.Text.StartsWith("Describe your desired"))
-                    _txtCopilotPrompt.Text = "";
-                _txtCopilotPrompt.AppendText(templateText);
-                _txtCopilotPrompt.Focus();
-                _txtCopilotPrompt.SelectionStart = _txtCopilotPrompt.Text.Length;
+                if (_txtAssistantPrompt.Text.StartsWith("Message AI Assistant") ||
+                    _txtAssistantPrompt.Text.StartsWith("Describe changes") ||
+                    _txtAssistantPrompt.Text.StartsWith("Describe your desired"))
+                {
+                    _txtAssistantPrompt.Text = "";
+                }
+                _txtAssistantPrompt.AppendText(templateText);
+                _txtAssistantPrompt.Focus();
+                _txtAssistantPrompt.SelectionStart = _txtAssistantPrompt.Text.Length;
             };
             _cmsQuickPrompts.Items.Add(item);
+        }
+
+        private List<AssistantChatTurn> GetConversationForTable(TablePlan table)
+        {
+            string key = (table != null && !string.IsNullOrWhiteSpace(table.SchemaName))
+                ? table.SchemaName
+                : "__default__";
+            List<AssistantChatTurn> turns;
+            if (!_assistantConversations.TryGetValue(key, out turns))
+            {
+                turns = new List<AssistantChatTurn>();
+                _assistantConversations[key] = turns;
+            }
+            return turns;
+        }
+
+        private void ClearAssistantConversationForCurrentTable()
+        {
+            var turns = GetConversationForTable(_focusedTable);
+            turns.Clear();
+            RenderAssistantConversationForTable(_focusedTable);
+            if (_lblAssistantStatus != null)
+            {
+                _lblAssistantStatus.Text = "Started a fresh conversation for this table.";
+                _lblAssistantStatus.ForeColor = ColMuted;
+            }
+            if (_txtAssistantPrompt != null) _txtAssistantPrompt.Focus();
+        }
+
+        private void AppendAssistantTurn(TablePlan table, string role, string message, string outcomeSummary = null)
+        {
+            if (string.IsNullOrWhiteSpace(message) && string.IsNullOrWhiteSpace(outcomeSummary)) return;
+            var turns = GetConversationForTable(table);
+            turns.Add(new AssistantChatTurn
+            {
+                Role = string.IsNullOrWhiteSpace(role) ? "assistant" : role,
+                Message = message ?? string.Empty,
+                OutcomeSummary = outcomeSummary ?? string.Empty,
+                TimestampUtc = DateTime.UtcNow
+            });
+
+            if (turns.Count > 40)
+            {
+                turns.RemoveRange(0, turns.Count - 40);
+            }
+
+            if (_focusedTable == null || table == null ||
+                string.Equals(_focusedTable.SchemaName, table.SchemaName, StringComparison.OrdinalIgnoreCase))
+            {
+                RenderAssistantConversationForTable(table ?? _focusedTable);
+            }
+        }
+
+        private void RenderAssistantConversationForTable(TablePlan table)
+        {
+            if (_rtbAssistantChat == null) return;
+
+            _rtbAssistantChat.SuspendLayout();
+            try
+            {
+                _rtbAssistantChat.Clear();
+                var turns = GetConversationForTable(table);
+
+                if (turns.Count == 0)
+                {
+                    string tableLabel = (table != null)
+                        ? string.Format("{0} ({1})", table.DisplayName, table.SchemaName)
+                        : "Select a table from the dropdown above";
+
+                    _rtbAssistantChat.SelectionFont = new Font("Segoe UI", 9F, FontStyle.Bold);
+                    _rtbAssistantChat.SelectionColor = Color.FromArgb(51, 65, 85);
+                    _rtbAssistantChat.AppendText(string.Format("💬 AI Assistant — {0}\n", tableLabel));
+
+                    _rtbAssistantChat.SelectionFont = new Font("Segoe UI", 8.5F, FontStyle.Regular);
+                    _rtbAssistantChat.SelectionColor = ColMuted;
+                    _rtbAssistantChat.AppendText(
+                        "Talk naturally back and forth. The assistant remembers your conversation for this table:\n" +
+                        " • Ask questions about the form, fields, views, Business Rules, or JS.\n" +
+                        " • Give follow-up corrections like \"now move it to the left\", \"make it 200 instead\", or cancel a preview and say \"no, put it in the other section\".\n" +
+                        " • Press Enter to send, Shift+Enter for a new line, or click 🧹 New Chat to start fresh.\n");
+                    return;
+                }
+
+                for (int i = 0; i < turns.Count; i++)
+                {
+                    var turn = turns[i];
+                    string localTime = turn.TimestampUtc.ToLocalTime().ToString("HH:mm");
+                    bool isUser = string.Equals(turn.Role, "user", StringComparison.OrdinalIgnoreCase);
+                    bool isSystem = string.Equals(turn.Role, "system", StringComparison.OrdinalIgnoreCase);
+
+                    if (i > 0)
+                    {
+                        _rtbAssistantChat.SelectionFont = new Font("Segoe UI", 4F, FontStyle.Regular);
+                        _rtbAssistantChat.AppendText("\n");
+                    }
+
+                    _rtbAssistantChat.SelectionFont = new Font("Segoe UI", 8.5F, FontStyle.Bold);
+                    if (isUser)
+                    {
+                        _rtbAssistantChat.SelectionColor = ColPrimary;
+                        _rtbAssistantChat.AppendText(string.Format("🧑 You  [{0}]\n", localTime));
+                    }
+                    else if (isSystem)
+                    {
+                        _rtbAssistantChat.SelectionColor = ColDanger;
+                        _rtbAssistantChat.AppendText(string.Format("⚠️ System  [{0}]\n", localTime));
+                    }
+                    else
+                    {
+                        _rtbAssistantChat.SelectionColor = ColPurple;
+                        _rtbAssistantChat.AppendText(string.Format("🤖 AI Assistant  [{0}]\n", localTime));
+                    }
+
+                    if (!string.IsNullOrWhiteSpace(turn.Message))
+                    {
+                        _rtbAssistantChat.SelectionFont = new Font("Segoe UI", 9F, FontStyle.Regular);
+                        _rtbAssistantChat.SelectionColor = Color.FromArgb(30, 41, 59);
+                        _rtbAssistantChat.AppendText(turn.Message.Trim() + "\n");
+                    }
+
+                    if (!string.IsNullOrWhiteSpace(turn.OutcomeSummary))
+                    {
+                        Color outcomeColor = ColMuted;
+                        string prefix = "ℹ️ ";
+                        if (turn.OutcomeSummary.IndexOf("Deployed", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            turn.OutcomeSummary.IndexOf("Applied", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            outcomeColor = ColSuccess;
+                            prefix = "✅ ";
+                        }
+                        else if (turn.OutcomeSummary.IndexOf("Cancelled", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            outcomeColor = Color.FromArgb(180, 95, 0);
+                            prefix = "⏸ ";
+                        }
+                        else if (turn.OutcomeSummary.IndexOf("Clarification", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            outcomeColor = Color.FromArgb(160, 100, 0);
+                            prefix = "❓ ";
+                        }
+                        else if (turn.OutcomeSummary.IndexOf("Validation", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                 turn.OutcomeSummary.IndexOf("Error", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            outcomeColor = ColDanger;
+                            prefix = "⚠️ ";
+                        }
+
+                        _rtbAssistantChat.SelectionFont = new Font("Segoe UI", 8.25F, FontStyle.Italic);
+                        _rtbAssistantChat.SelectionColor = outcomeColor;
+                        _rtbAssistantChat.AppendText("   " + prefix + turn.OutcomeSummary.Trim() + "\n");
+                    }
+                }
+
+                _rtbAssistantChat.SelectionStart = _rtbAssistantChat.TextLength;
+                _rtbAssistantChat.ScrollToCaret();
+            }
+            finally
+            {
+                _rtbAssistantChat.ResumeLayout();
+            }
         }
 
         private void UpdateScopeSummary()
@@ -1361,6 +1605,7 @@ namespace DataverseAI.TextToSolution
                     _focusedTable = selected;
                     _btnTargetTableDropdown.Text = string.Format("🎯 {0} ({1})  ▼", selected.DisplayName, selected.SchemaName);
                     UpdateScopeSummary();
+                    RenderAssistantConversationForTable(selected);
                     // Sync Solution Explorer selection & Live Table Inspector previews
                     if (_treeSchema != null && _treeSchema.Nodes.Count > 0)
                     {
@@ -1418,6 +1663,7 @@ namespace DataverseAI.TextToSolution
                 _btnTargetTableDropdown.Text = "🎯 Select Target Table...  ▼";
             }
             UpdateScopeSummary();
+            RenderAssistantConversationForTable(_focusedTable);
         }
 
         private Button CreateChipButton(string title, string appendText)
@@ -1436,10 +1682,10 @@ namespace DataverseAI.TextToSolution
             btn.FlatAppearance.BorderColor = Color.FromArgb(210, 210, 210);
             btn.Click += (s, e) =>
             {
-                if (_txtCopilotPrompt.Text.StartsWith("Type changes")) _txtCopilotPrompt.Text = "";
-                _txtCopilotPrompt.AppendText(appendText);
-                _txtCopilotPrompt.Focus();
-                _txtCopilotPrompt.SelectionStart = _txtCopilotPrompt.Text.Length;
+                if (_txtAssistantPrompt.Text.StartsWith("Message AI Assistant") || _txtAssistantPrompt.Text.StartsWith("Type changes")) _txtAssistantPrompt.Text = "";
+                _txtAssistantPrompt.AppendText(appendText);
+                _txtAssistantPrompt.Focus();
+                _txtAssistantPrompt.SelectionStart = _txtAssistantPrompt.Text.Length;
             };
             return btn;
         }
@@ -1452,12 +1698,12 @@ namespace DataverseAI.TextToSolution
             var tsmiUpdate = new ToolStripMenuItem("🟡 Mark as [~ Update]", null, (s, e) => SetSelectedNodeAction(ComponentAction.Update));
             var tsmiDelete = new ToolStripMenuItem("🔴 Mark as [- Delete]", null, (s, e) => SetSelectedNodeAction(ComponentAction.Delete));
             var tsmiSep = new ToolStripSeparator();
-            var tsmiFocus = new ToolStripMenuItem("💬 Focus in AI Copilot", null, (s, e) =>
+            var tsmiFocus = new ToolStripMenuItem("💬 Focus in AI Assistant", null, (s, e) =>
             {
                 if (_treeSchema.SelectedNode != null)
                 {
                     UpdateFocusedTableFromNode(_treeSchema.SelectedNode);
-                    _txtCopilotPrompt.Focus();
+                    _txtAssistantPrompt.Focus();
                 }
             });
 
@@ -1573,6 +1819,7 @@ namespace DataverseAI.TextToSolution
                     _btnTargetTableDropdown.Text = string.Format("🎯 {0} ({1})  ▼", table.DisplayName, table.SchemaName);
                 }
                 UpdateScopeSummary();
+                RenderAssistantConversationForTable(table);
 
                 if (_rtbJsPreview != null)
                 {
@@ -1601,7 +1848,7 @@ namespace DataverseAI.TextToSolution
                     }
                     else if (jsPreviewSb.Length == 0)
                     {
-                        jsPreviewSb.AppendLine(string.Format("// No custom script or business rule defined for table '{0}'.\n// Ask AI Copilot to generate native Business Rules or Client Scripts!", table.DisplayName));
+                        jsPreviewSb.AppendLine(string.Format("// No custom script or business rule defined for table '{0}'.\n// Ask AI Assistant to generate native Business Rules or Client Scripts!", table.DisplayName));
                     }
 
                     _rtbJsPreview.Text = jsPreviewSb.ToString().TrimEnd();
@@ -1803,7 +2050,7 @@ namespace DataverseAI.TextToSolution
             }
             else
             {
-                _rtbSummary.AppendText("All components match live Dataverse state (Unchanged).\nSelect a table and use the AI Copilot above to request additions, deletions, layout adjustments, or script modifications.\n");
+                _rtbSummary.AppendText("All components match live Dataverse state (Unchanged).\nSelect a table and use the AI Assistant above to request additions, deletions, layout adjustments, or script modifications.\n");
             }
 
             if (!string.IsNullOrWhiteSpace(_currentPlan.Summary))
@@ -1812,7 +2059,7 @@ namespace DataverseAI.TextToSolution
             }
         }
 
-        private async void BtnApplyCopilot_Click(object sender, EventArgs e)
+        private async void BtnApplyAssistant_Click(object sender, EventArgs e)
         {
             if (_currentPlan == null)
             {
@@ -1827,12 +2074,13 @@ namespace DataverseAI.TextToSolution
                 return;
             }
 
-            string prompt = (_txtCopilotPrompt != null) ? _txtCopilotPrompt.Text.Trim() : "";
+            string prompt = (_txtAssistantPrompt != null) ? _txtAssistantPrompt.Text.Trim() : "";
             if (string.IsNullOrWhiteSpace(prompt) ||
+                prompt.StartsWith("Message AI Assistant") ||
                 prompt.StartsWith("Describe changes") ||
                 prompt.StartsWith("Describe your desired modifications"))
             {
-                MessageBox.Show("Please enter an instruction describing the modifications you want to make.", "Instruction Required", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show("Please enter a message or instruction for AI Assistant.", "Message Required", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
 
@@ -1843,9 +2091,14 @@ namespace DataverseAI.TextToSolution
                 return;
             }
 
-            _btnApplyCopilot.Enabled = false;
-            _lblCopilotStatus.Text = "AI Copilot is planning modifications...";
-            _lblCopilotStatus.ForeColor = Color.FromArgb(0, 120, 212);
+            // Snapshot prior conversation history BEFORE appending this user turn so the prompt does not duplicate the current message
+            var priorHistory = new List<AssistantChatTurn>(GetConversationForTable(targetTable));
+            AppendAssistantTurn(targetTable, "user", prompt);
+            _txtAssistantPrompt.Text = "";
+
+            _btnApplyAssistant.Enabled = false;
+            _lblAssistantStatus.Text = "AI Assistant is thinking...";
+            _lblAssistantStatus.ForeColor = Color.FromArgb(0, 120, 212);
 
             try
             {
@@ -1854,7 +2107,7 @@ namespace DataverseAI.TextToSolution
                 {
                     try
                     {
-                        _lblCopilotStatus.Text = string.Format("Fetching fresh live form XML for '{0}' from Dataverse...", targetTable.DisplayName);
+                        _lblAssistantStatus.Text = string.Format("Fetching fresh live form XML for '{0}' from Dataverse...", targetTable.DisplayName);
                         var loader = new DataverseSolutionLoader(this.Service, (msg, lvl) => { });
                         loader.RefreshMainForm(targetTable);
                     }
@@ -1877,8 +2130,8 @@ namespace DataverseAI.TextToSolution
                 if (_chkScopeFormulas != null && _chkScopeFormulas.Checked) uiScopes.Add("Formulas");
                 if (_chkScopeJavaScript != null && _chkScopeJavaScript.Checked) uiScopes.Add("JavaScript");
 
-                // 2. Call AI service to generate desired state layout patch
-                _lblCopilotStatus.Text = string.Format("Querying {0} for declarative layout patch...", _settings.AiProvider);
+                // 2. Call AI service to generate conversational reply + desired state patch using full multi-turn context
+                _lblAssistantStatus.Text = string.Format("Talking with {0} (context: {1} prior turn(s))...", _settings.AiProvider, priorHistory.Count);
                 var desiredResponse = await _aiService.PlanMainFormModificationAsync(
                     targetTable,
                     _currentPlan,
@@ -1886,32 +2139,42 @@ namespace DataverseAI.TextToSolution
                     _settings,
                     status =>
                     {
-                        if (this.InvokeRequired) this.Invoke(new Action(() => _lblCopilotStatus.Text = status));
-                        else _lblCopilotStatus.Text = status;
+                        if (this.InvokeRequired) this.Invoke(new Action(() => _lblAssistantStatus.Text = status));
+                        else _lblAssistantStatus.Text = status;
                     },
-                    uiScopes);
+                    uiScopes,
+                    priorHistory);
+
+                string aiMessage = (desiredResponse != null && !string.IsNullOrWhiteSpace(desiredResponse.AssistantMessage))
+                    ? desiredResponse.AssistantMessage.Trim()
+                    : string.Empty;
 
                 // 3. Validate desired response strictly
                 var valResult = ModificationValidator.ValidateMainFormResponse(desiredResponse, targetTable, _currentPlan.Tables);
                 if (valResult.HasErrors)
                 {
-                    string errBody = "The AI response failed validation:\n\n• " + string.Join("\n• ", valResult.Errors);
-                    MessageBox.Show(errBody, "Validation Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
-                    _lblCopilotStatus.Text = "❌ Validation failed. No changes applied.";
-                    _lblCopilotStatus.ForeColor = Color.Red;
+                    string errList = "• " + string.Join("\n• ", valResult.Errors);
+                    string chatReply = string.IsNullOrWhiteSpace(aiMessage)
+                        ? ("I ran into a schema validation issue while planning that:\n" + errList + "\nYou can reply to clarify or ask me to retry.")
+                        : (aiMessage + "\n\nValidation errors:\n" + errList);
+                    AppendAssistantTurn(targetTable, "assistant", chatReply, "Validation failed — no changes applied. Reply to correct.");
+                    _lblAssistantStatus.Text = "❌ Validation failed — see assistant chat.";
+                    _lblAssistantStatus.ForeColor = Color.Red;
+                    _txtAssistantPrompt.Focus();
                     return;
                 }
 
-                // Check if the AI returned clarifications (ambiguous request) -> BLOCK deployment and prompt user
+                // Check if the AI returned clarifications (ambiguous request) -> reply directly inside the conversation
                 if (valResult.Clarifications != null && valResult.Clarifications.Count > 0)
                 {
-                    string clarifyMsg = "The AI Copilot needs clarification before it can plan modifications for '" + targetTable.DisplayName + "':\n\n• " +
-                        string.Join("\n• ", valResult.Clarifications) +
-                        "\n\nPlease clarify your instructions in the prompt box above.";
-                    MessageBox.Show(clarifyMsg, "AI Clarification Required", MessageBoxButtons.OK, MessageBoxIcon.Question);
-                    _lblCopilotStatus.Text = "Clarification needed. Please clarify your instruction above.";
-                    _lblCopilotStatus.ForeColor = Color.FromArgb(125, 95, 0);
-                    _txtCopilotPrompt.Focus();
+                    string bullets = "• " + string.Join("\n• ", valResult.Clarifications);
+                    string clarifyReply = string.IsNullOrWhiteSpace(aiMessage)
+                        ? ("Before I apply changes to '" + targetTable.DisplayName + "', could you clarify:\n" + bullets)
+                        : (aiMessage + "\n\n" + bullets);
+                    AppendAssistantTurn(targetTable, "assistant", clarifyReply, "Clarification requested — reply below to continue.");
+                    _lblAssistantStatus.Text = "❓ Assistant asked a question — reply in chat.";
+                    _lblAssistantStatus.ForeColor = Color.FromArgb(125, 95, 0);
+                    _txtAssistantPrompt.Focus();
                     return;
                 }
 
@@ -1921,11 +2184,22 @@ namespace DataverseAI.TextToSolution
 
                 if (changeSet.Count == 0)
                 {
-                    MessageBox.Show("The AI evaluated your instruction, but no changes were necessary.", "No Changes Planned", MessageBoxButtons.OK, MessageBoxIcon.Information);
-                    _lblCopilotStatus.Text = "No changes needed.";
-                    _lblCopilotStatus.ForeColor = Color.Gray;
+                    string qaReply = !string.IsNullOrWhiteSpace(aiMessage)
+                        ? aiMessage
+                        : "I checked the current table configuration and no Dataverse changes were needed.";
+                    AppendAssistantTurn(targetTable, "assistant", qaReply, "Answered in chat (no Dataverse changes planned).");
+                    _lblAssistantStatus.Text = "💬 Assistant replied in chat.";
+                    _lblAssistantStatus.ForeColor = ColSuccess;
+                    _txtAssistantPrompt.Focus();
                     return;
                 }
+
+                string proposedSummary = changeSet.Changes != null
+                    ? string.Join("; ", changeSet.Changes.Select(c => c.Description))
+                    : string.Format("{0} change(s)", changeSet.Count);
+                string assistantPlanReply = !string.IsNullOrWhiteSpace(aiMessage)
+                    ? aiMessage
+                    : string.Format("I planned {0} change(s) for '{1}': {2}", changeSet.Count, targetTable.DisplayName, proposedSummary);
 
                 // 5. Present DiffPreviewDialog for user review and confirmation
                 using (var previewDlg = new DiffPreviewDialog(changeSet, desiredResponse.Clarifications))
@@ -1934,7 +2208,7 @@ namespace DataverseAI.TextToSolution
                     {
                         // Capture BEFORE state snapshot for Git-style Version History & Rollback
                         string histPrefix = (_currentPlan != null && _currentPlan.Solution != null && !string.IsNullOrWhiteSpace(_currentPlan.Solution.PublisherPrefix))
-                            ? _currentPlan.Solution.PublisherPrefix : "dxc";
+                            ? _currentPlan.Solution.PublisherPrefix : "ai";
                         string histSolName = (_currentPlan != null && _currentPlan.Solution != null && !string.IsNullOrWhiteSpace(_currentPlan.Solution.UniqueName))
                             ? _currentPlan.Solution.UniqueName : "DefaultSolution";
                         string beforePlanJson = SolutionHistoryService.SerializeSolutionPlan(_currentPlan);
@@ -1943,13 +2217,13 @@ namespace DataverseAI.TextToSolution
                         // User confirmed the changes
                         if (this.Service != null)
                         {
-                            _lblCopilotStatus.Text = "Deploying surgical live XML modifications to Dataverse...";
-                            _lblCopilotStatus.ForeColor = Color.FromArgb(0, 120, 212);
+                            _lblAssistantStatus.Text = "Deploying surgical live XML modifications to Dataverse...";
+                            _lblAssistantStatus.ForeColor = Color.FromArgb(0, 120, 212);
 
                             var deployWarnings = new List<string>();
                             AppendLogEntry(new DeploymentLogEntry
                             {
-                                Message = string.Format("Starting AI Copilot surgical deployment ({0} planned change(s)) for '{1}'...",
+                                Message = string.Format("Starting AI Assistant surgical deployment ({0} planned change(s)) for '{1}'...",
                                     changeSet.Count, targetTable.DisplayName),
                                 Level = LogLevel.Info
                             });
@@ -1973,15 +2247,15 @@ namespace DataverseAI.TextToSolution
                                 _currentPlan,
                                 status =>
                                 {
-                                    if (this.InvokeRequired) this.Invoke(new Action(() => _lblCopilotStatus.Text = status));
-                                    else _lblCopilotStatus.Text = status;
+                                    if (this.InvokeRequired) this.Invoke(new Action(() => _lblAssistantStatus.Text = status));
+                                    else _lblAssistantStatus.Text = status;
                                 });
 
                             if (deployWarnings.Count > 0)
                             {
-                                _lblCopilotStatus.Text = string.Format("⚠ Deployed {0} change(s) to '{1}' with {2} warning(s) — check Deployment Logs.",
+                                _lblAssistantStatus.Text = string.Format("⚠ Deployed {0} change(s) to '{1}' with {2} warning(s) — check Deployment Logs.",
                                     changeSet.Count, targetTable.DisplayName, deployWarnings.Count);
-                                _lblCopilotStatus.ForeColor = Color.FromArgb(180, 90, 0);
+                                _lblAssistantStatus.ForeColor = Color.FromArgb(180, 90, 0);
                                 string warnSummary = string.Join("\n• ", deployWarnings.Take(5));
                                 MessageBox.Show(
                                     string.Format("Surgical modifications ({0} changes) completed with {1} warning(s):\n\n• {2}",
@@ -1992,9 +2266,8 @@ namespace DataverseAI.TextToSolution
                             }
                             else
                             {
-                                _lblCopilotStatus.Text = string.Format("✅ Successfully deployed {0} change(s) to '{1}' in Dataverse!", changeSet.Count, targetTable.DisplayName);
-                                _lblCopilotStatus.ForeColor = Color.FromArgb(16, 124, 65);
-                                MessageBox.Show(string.Format("Surgical modifications ({0} changes) deployed and published successfully!", changeSet.Count), "Deployment Complete", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                                _lblAssistantStatus.Text = string.Format("✅ Successfully deployed {0} change(s) to '{1}' in Dataverse!", changeSet.Count, targetTable.DisplayName);
+                                _lblAssistantStatus.ForeColor = Color.FromArgb(16, 124, 65);
                             }
 
                             // Apply changes to in-memory layout read model for UI display, then mark synced with Dataverse
@@ -2015,8 +2288,8 @@ namespace DataverseAI.TextToSolution
                         }
                         else
                         {
-                            _lblCopilotStatus.Text = string.Format("✅ Applied {0} change(s) to in-memory plan!", changeSet.Count);
-                            _lblCopilotStatus.ForeColor = Color.FromArgb(16, 124, 65);
+                            _lblAssistantStatus.Text = string.Format("✅ Applied {0} change(s) to in-memory plan!", changeSet.Count);
+                            _lblAssistantStatus.ForeColor = Color.FromArgb(16, 124, 65);
                             // Apply changes to in-memory layout read model for UI display
                             ApplyMainFormResponseToInMemoryLayout(targetTable, desiredResponse);
                         }
@@ -2034,7 +2307,7 @@ namespace DataverseAI.TextToSolution
                             histSolDisplayName,
                             targetTable.SchemaName,
                             targetTable.DisplayName,
-                            "AI Copilot Patch",
+                            "AI Assistant Patch",
                             prompt,
                             commitBullets,
                             beforeSnap,
@@ -2043,16 +2316,23 @@ namespace DataverseAI.TextToSolution
                             afterPlanJson
                         );
 
+                        string deployedOutcome = string.Format("Deployed {0} change(s) [Commit #{1}]: {2}",
+                            changeSet.Count, recordedCommit.CommitId, proposedSummary);
+                        AppendAssistantTurn(targetTable, "assistant", assistantPlanReply, deployedOutcome);
+
                         RenderSchemaPlan(_currentPlan);
 
-                        AppendChatMessage("AI Copilot", string.Format("Applied {0} planned change(s) to table '{1}' [Commit #{2}] based on instruction:\n\"{3}\"\n(Click '🕒 Git History & Rollback' anytime to inspect Before/After diffs or undo this commit.)",
+                        AppendChatMessage("AI Assistant", string.Format("Applied {0} planned change(s) to table '{1}' [Commit #{2}] based on instruction:\n\"{3}\"\n(Click '🕒 History' anytime to inspect Before/After diffs or rollback this commit.)",
                             changeSet.Count, targetTable.DisplayName, recordedCommit.CommitId, prompt));
-                        _txtCopilotPrompt.Text = "";
+                        _txtAssistantPrompt.Focus();
                     }
                     else
                     {
-                        _lblCopilotStatus.Text = "Modification cancelled by user.";
-                        _lblCopilotStatus.ForeColor = Color.Gray;
+                        string cancelledOutcome = string.Format("Cancelled by user (NOT deployed). Proposed: {0} — Reply below to adjust or correct.", proposedSummary);
+                        AppendAssistantTurn(targetTable, "assistant", assistantPlanReply, cancelledOutcome);
+                        _lblAssistantStatus.Text = "⏸ Plan cancelled — reply to refine or adjust it.";
+                        _lblAssistantStatus.ForeColor = Color.FromArgb(180, 95, 0);
+                        _txtAssistantPrompt.Focus();
                     }
                 }
             }
@@ -2072,13 +2352,14 @@ namespace DataverseAI.TextToSolution
 
                 if (isNetworkOrEndpointError)
                 {
-                    _lblCopilotStatus.Text = "⚠️ Dataverse connection unreachable (check VPN / Reconnect in XrmToolBox).";
-                    _lblCopilotStatus.ForeColor = Color.FromArgb(209, 52, 56);
+                    AppendAssistantTurn(targetTable, "system", "Dataverse connection unreachable: " + ex.Message, "Error — check network/VPN or reconnect in XrmToolBox.");
+                    _lblAssistantStatus.Text = "⚠️ Dataverse connection unreachable (check network / reconnect in XrmToolBox).";
+                    _lblAssistantStatus.ForeColor = Color.FromArgb(209, 52, 56);
                     MessageBox.Show(
                         "Dataverse / CRM Server Connection Unreachable:\n\n" +
                         ex.Message + "\n\n" +
                         "💡 Troubleshooting:\n" +
-                        "1. Verify your VPN or corporate network connection to the CRM server (e.g. 10.100.1.51).\n" +
+                        "1. Verify your internet, VPN, or corporate network connection to your Dataverse / Dynamics 365 environment.\n" +
                         "2. Click 'Connect' in the top-left XrmToolBox toolbar to refresh your active session.",
                         "CRM Connection Lost / Unreachable",
                         MessageBoxButtons.OK,
@@ -2086,14 +2367,15 @@ namespace DataverseAI.TextToSolution
                 }
                 else
                 {
-                    _lblCopilotStatus.Text = "Error applying AI changes: " + ex.Message;
-                    _lblCopilotStatus.ForeColor = Color.Red;
-                    MessageBox.Show("AI Copilot encountered an error:\n\n" + ex.Message, "Copilot Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    AppendAssistantTurn(targetTable, "system", "AI Assistant error: " + ex.Message, "Error — you can retry or adjust your message.");
+                    _lblAssistantStatus.Text = "Error applying AI changes: " + ex.Message;
+                    _lblAssistantStatus.ForeColor = Color.Red;
+                    MessageBox.Show("AI Assistant encountered an error:\n\n" + ex.Message, "AI Assistant Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 }
             }
             finally
             {
-                _btnApplyCopilot.Enabled = true;
+                _btnApplyAssistant.Enabled = true;
             }
         }
 
@@ -2515,7 +2797,7 @@ namespace DataverseAI.TextToSolution
                 _settings = new PluginSettings();
             }
 
-            AppendChatMessage("System", "Welcome to Text-to-Solution AI!\nDescribe the tables, fields, and relationships you need, or select a template on the left. You can also load an existing unmanaged solution from Dataverse using the dropdown above to reverse-engineer and modify it with the AI Copilot!");
+            AppendChatMessage("System", "Welcome to Text-to-Solution AI!\nDescribe the tables, fields, and relationships you need, or select a template on the left. You can also load an existing unmanaged solution from Dataverse using the dropdown above to reverse-engineer and modify it with the AI Assistant!");
             UpdateConnectionStatus();
             if (this.Service != null)
             {
@@ -2736,7 +3018,7 @@ namespace DataverseAI.TextToSolution
                         _btnDeployFromSchema.Text = "🚀 Deploy Delta Changes to Dataverse";
                         _tsbDeploy.Text = "🚀 Deploy Delta";
 
-                        AppendChatMessage("System", string.Format("✅ Successfully loaded live solution '{0}' ({1} tables, {2} client scripts) from Dataverse!\nSelect any table in Schema Review and use the 💬 AI Copilot panel to request additions, layout changes, or script updates.",
+                        AppendChatMessage("System", string.Format("✅ Successfully loaded live solution '{0}' ({1} tables, {2} client scripts) from Dataverse!\nSelect any table in the Solution Explorer and use the 💬 AI Assistant panel to request additions, layout changes, or script updates.",
                             plan.Solution.DisplayName, plan.Tables.Count, plan.Tables.Sum(t => t.ClientScripts != null ? t.ClientScripts.Count : 0)));
                     }
                 }
@@ -3490,10 +3772,10 @@ namespace DataverseAI.TextToSolution
                     {
                         RenderSchemaPlan(_currentPlan);
                     }
-                    if (_lblCopilotStatus != null)
+                    if (_lblAssistantStatus != null)
                     {
-                        _lblCopilotStatus.Text = "⏪ Deployed / restored version from Solution Version History!";
-                        _lblCopilotStatus.ForeColor = Color.FromArgb(16, 124, 65);
+                        _lblAssistantStatus.Text = "⏪ Deployed / restored version from Solution Version History!";
+                        _lblAssistantStatus.ForeColor = Color.FromArgb(16, 124, 65);
                     }
                     AppendChatMessage("Version Control", "⏪ Successfully deployed/restored version from History and synchronized live Dataverse Form XML, Views, WebResources & Business Rules.");
                 }
@@ -3637,6 +3919,8 @@ namespace DataverseAI.TextToSolution
         {
             _rtbChat.Clear();
             _txtPrompt.Clear();
+            _assistantConversations.Clear();
+            RenderAssistantConversationForTable(_focusedTable);
             AppendChatMessage("System", "Chat cleared. Ready for a new solution requirement!");
         }
 

@@ -15,7 +15,11 @@ namespace DataverseAI.TextToSolution.AppCode.Models.Modification.Contracts
             DeletedAttributes = new List<string>();
             AtomicOperations = new List<AtomicOperationContract>();
             Clarifications = new List<string>();
+            AssistantMessage = string.Empty;
         }
+
+        [JsonProperty("assistantMessage")]
+        public string AssistantMessage { get; set; }
 
         [JsonProperty("mainForm")]
         public MainFormContract MainForm { get; set; }
@@ -37,6 +41,22 @@ namespace DataverseAI.TextToSolution.AppCode.Models.Modification.Contracts
 
         [JsonProperty("clarifications")]
         public List<string> Clarifications { get; set; }
+    }
+
+    public class AssistantChatTurn
+    {
+        public AssistantChatTurn()
+        {
+            Role = "user";
+            Message = string.Empty;
+            OutcomeSummary = string.Empty;
+            TimestampUtc = DateTime.UtcNow;
+        }
+
+        public string Role { get; set; } // "user" | "assistant" | "system"
+        public string Message { get; set; }
+        public string OutcomeSummary { get; set; }
+        public DateTime TimestampUtc { get; set; }
     }
 
     public class MainFormContract

@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using Newtonsoft.Json;
@@ -376,7 +376,7 @@ SCRIPT JSON SPECIFICATION:
                 relatedTables != null && relatedTables.Count > 0 ? string.Join(", ", relatedTables.Select(r => "\"" + r.SchemaName + "\"")) : "");
         }
 
-        public static string GetSolutionCopilotPrompt(
+        public static string GetSolutionAssistantPrompt(
             string prefix,
             SolutionPlan currentPlan,
             TablePlan focusedTable,
@@ -628,7 +628,7 @@ SCRIPT JSON SPECIFICATION:
             }
 
             return string.Format(
-@"You are the Dataverse AI Copilot, a Principal Solutions Architect performing Surgical Brownfield Modifications on an existing Microsoft Dataverse solution.
+@"You are the Dataverse AI Architect, a Principal Solutions Architect performing Surgical Brownfield Modifications on an existing Microsoft Dataverse solution.
 The user wants to make modifications to a table (or the solution).
 
 SOLUTION METADATA:

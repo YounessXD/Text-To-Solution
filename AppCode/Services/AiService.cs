@@ -422,6 +422,96 @@ window.{1}_onLoad = {1}_onLoad;
             }
         }
 
+        public async Task<List<string>> FetchAvailableGeminiModelsAsync(string apiKey)
+        {
+            if (string.IsNullOrWhiteSpace(apiKey))
+            {
+                throw new ArgumentException("Please enter your Gemini API Key first.");
+            }
+
+            string url = string.Format("https://generativelanguage.googleapis.com/v1beta/models?key={0}&pageSize=200", Uri.EscapeDataString(apiKey.Trim()));
+            var response = await HttpClient.GetAsync(url);
+            string json = await response.Content.ReadAsStringAsync();
+
+            if (!response.IsSuccessStatusCode)
+            {
+                throw new InvalidOperationException(string.Format("Failed to fetch models ({0}): {1}", (int)response.StatusCode, json));
+            }
+
+            var result = new List<string>();
+            var parsed = Newtonsoft.Json.Linq.JObject.Parse(json);
+            var models = parsed["models"] as Newtonsoft.Json.Linq.JArray;
+            if (models != null)
+            {
+                foreach (var item in models)
+                {
+                    string name = (string)item["name"];
+                    if (string.IsNullOrWhiteSpace(name)) continue;
+                    if (name.StartsWith("models/", StringComparison.OrdinalIgnoreCase))
+                        name = name.Substring("models/".Length);
+
+                    var methods = item["supportedGenerationMethods"] as Newtonsoft.Json.Linq.JArray;
+                    bool supportsGenerate = methods != null && methods.Any(m => string.Equals((string)m, "generateContent", StringComparison.OrdinalIgnoreCase));
+                    if (!supportsGenerate) continue;
+
+                    string lower = name.ToLowerInvariant();
+                    if (lower.Contains("embedding") || lower.Contains("-tts") || lower.Contains("image") ||
+                        lower.Contains("imagen") || lower.Contains("veo") || lower.Contains("lyria") ||
+                        lower.Contains("transcribe") || lower.Contains("live") || lower.Contains("aqa"))
+                    {
+                        continue;
+                    }
+
+                    if (!result.Contains(name, StringComparer.OrdinalIgnoreCase))
+                    {
+                        result.Add(name);
+                    }
+                }
+            }
+
+            return result
+                .OrderByDescending(m => m, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+        }
+
+        public async Task<List<string>> FetchAvailableClaudeModelsAsync(string apiKey)
+        {
+            if (string.IsNullOrWhiteSpace(apiKey))
+            {
+                throw new ArgumentException("Please enter your Claude API Key first.");
+            }
+
+            using (var request = new HttpRequestMessage(HttpMethod.Get, "https://api.anthropic.com/v1/models?limit=100"))
+            {
+                request.Headers.Add("x-api-key", apiKey.Trim());
+                request.Headers.Add("anthropic-version", "2023-06-01");
+
+                var response = await HttpClient.SendAsync(request);
+                string json = await response.Content.ReadAsStringAsync();
+
+                if (!response.IsSuccessStatusCode)
+                {
+                    throw new InvalidOperationException(string.Format("Failed to fetch Claude models ({0}): {1}", (int)response.StatusCode, json));
+                }
+
+                var result = new List<string>();
+                var parsed = Newtonsoft.Json.Linq.JObject.Parse(json);
+                var data = parsed["data"] as Newtonsoft.Json.Linq.JArray;
+                if (data != null)
+                {
+                    foreach (var item in data)
+                    {
+                        string id = (string)item["id"];
+                        if (!string.IsNullOrWhiteSpace(id) && !result.Contains(id, StringComparer.OrdinalIgnoreCase))
+                        {
+                            result.Add(id);
+                        }
+                    }
+                }
+                return result;
+            }
+        }
+
         #region Gemini Integration
 
         private async Task<SolutionPlan> GenerateWithGeminiAsync(string userPrompt, PluginSettings settings)
@@ -537,7 +627,7 @@ window.{1}_onLoad = {1}_onLoad;
 
         private async Task<string> CallClaudeRawAsync(string userPrompt, string systemPrompt, PluginSettings settings, double? temperature = null)
         {
-            string model = string.IsNullOrWhiteSpace(settings.ClaudeModel) ? "claude-3-5-sonnet-20241022" : settings.ClaudeModel.Trim();
+            string model = string.IsNullOrWhiteSpace(settings.ClaudeModel) ? "claude-sonnet-5-5" : settings.ClaudeModel.Trim();
             string url = "https://api.anthropic.com/v1/messages";
 
             object payload;
@@ -605,7 +695,7 @@ window.{1}_onLoad = {1}_onLoad;
 
         #endregion
 
-        #region AI Copilot Live Solution Modification
+        #region AI Assistant Live Solution Modification
 
         public async Task<SolutionPlan> ModifySolutionPlanWithAiAsync(
             SolutionPlan currentPlan,
@@ -675,7 +765,7 @@ window.{1}_onLoad = {1}_onLoad;
             if (progressCallback != null)
             {
                 string scopeDesc = focusedTable != null ? ("table '" + focusedTable.DisplayName + "'") : "the entire solution";
-                progressCallback(string.Format("AI Copilot: Analyzing request and formulating surgical delta for {0}...", scopeDesc));
+                progressCallback(string.Format("AI Assistant: Analyzing request and formulating surgical delta for {0}...", scopeDesc));
             }
 
             // Determine related tables for context if focused on a table
@@ -707,7 +797,7 @@ window.{1}_onLoad = {1}_onLoad;
                 ? currentPlan.Solution.PublisherPrefix.Trim() 
                 : (string.IsNullOrWhiteSpace(settings.DefaultPublisherPrefix) ? "ai" : settings.DefaultPublisherPrefix.Trim());
 
-            string prompt = PromptTemplates.GetSolutionCopilotPrompt(prefix, currentPlan, focusedTable, relatedTables, userModificationPrompt);
+            string prompt = PromptTemplates.GetSolutionAssistantPrompt(prefix, currentPlan, focusedTable, relatedTables, userModificationPrompt);
 
             string rawResponse = null;
             if (string.Equals(settings.AiProvider, "Claude", StringComparison.OrdinalIgnoreCase))
@@ -721,10 +811,10 @@ window.{1}_onLoad = {1}_onLoad;
 
             if (progressCallback != null)
             {
-                progressCallback("AI Copilot: Applying delta modifications to in-memory schema...");
+                progressCallback("AI Assistant: Applying delta modifications to in-memory schema...");
             }
 
-            return SchemaJsonParser.ApplyCopilotDelta(rawResponse, currentPlan);
+            return SchemaJsonParser.ApplyAssistantDelta(rawResponse, currentPlan);
         }
 
         #endregion
@@ -737,7 +827,8 @@ window.{1}_onLoad = {1}_onLoad;
             string userInstruction,
             PluginSettings settings,
             Action<string> progressCallback = null,
-            IEnumerable<string> selectedScopes = null)
+            IEnumerable<string> selectedScopes = null,
+            IEnumerable<AssistantChatTurn> conversationHistory = null)
         {
             if (targetTable == null) throw new ArgumentNullException("targetTable");
             if (string.IsNullOrWhiteSpace(userInstruction)) throw new ArgumentException("userInstruction cannot be empty", "userInstruction");
@@ -755,7 +846,7 @@ window.{1}_onLoad = {1}_onLoad;
 
             if (progressCallback != null)
             {
-                progressCallback(string.Format("AI Copilot: Preparing layout context for '{0}'...", targetTable.DisplayName));
+                progressCallback(string.Format("AI Assistant: Preparing layout context for '{0}'...", targetTable.DisplayName));
             }
 
             // Find related tables for subgrids or lookup context
@@ -786,11 +877,11 @@ window.{1}_onLoad = {1}_onLoad;
                 ? currentPlan.Solution.PublisherPrefix.Trim()
                 : (string.IsNullOrWhiteSpace(settings.DefaultPublisherPrefix) ? "ai" : settings.DefaultPublisherPrefix.Trim());
 
-            string prompt = ScopePromptBuilder.BuildMainFormPrompt(targetTable, relatedTables, prefix, userInstruction, selectedScopes);
+            string prompt = ScopePromptBuilder.BuildMainFormPrompt(targetTable, relatedTables, prefix, userInstruction, selectedScopes, conversationHistory);
 
             if (progressCallback != null)
             {
-                progressCallback(string.Format("AI Copilot: Querying {0} for layout patch...", settings.AiProvider));
+                progressCallback(string.Format("AI Assistant: Querying {0} for layout patch...", settings.AiProvider));
             }
 
             string rawResponse = null;

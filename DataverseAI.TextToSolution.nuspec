@@ -1,25 +1,36 @@
 <?xml version="1.0" encoding="utf-8"?>
-<package xmlns="http://schemas.microsoft.com/packaging/2011/08/nuspec.xsd">
+<package xmlns="http://schemas.microsoft.com/packaging/2013/05/nuspec.xsd">
   <metadata>
     <id>DataverseAI.TextToSolution</id>
-    <version>1.0.1</version>
-    <title>Text-to-Solution AI for Dataverse</title>
-    <authors>Dataverse Community</authors>
-    <owners>Dataverse Community</owners>
+    <version>1.2026.12.1</version>
+    <title>Text-to-Solution AI</title>
+    <authors>Youness BARKA</authors>
+    <owners>Youness BARKA</owners>
+    <license type="expression">MIT</license>
     <requireLicenseAcceptance>false</requireLicenseAcceptance>
-    <projectUrl>https://github.com/DataverseAI/TextToSolution</projectUrl>
-    <description>Generate and deploy Microsoft Dataverse solutions, tables, columns, and relationships directly from natural language prompts using AI (Google Gemini 3.5 Flash Lite and Anthropic Claude). Features an interactive schema reviewer and direct deployment engine via IOrganizationService.</description>
-    <summary>Prompt-to-solution AI architect for Microsoft Dataverse &amp; Power Apps in XrmToolBox.</summary>
-    <releaseNotes>Initial release: support for Gemini 3.5 Flash Lite, Claude 3.5 Sonnet, schema tree preview, and one-click Dataverse deployment.</releaseNotes>
-    <copyright>Copyright © 2026</copyright>
-    <tags>XrmToolBox Plugin Dataverse Dynamics365 PowerApps AI Gemini Claude SolutionArchitect SchemaBuilder</tags>
+    <projectUrl>https://github.com/YounessXD/Text-To-Solution</projectUrl>
+    <repository type="git" url="https://github.com/YounessXD/Text-To-Solution.git" />
+    <iconUrl>https://raw.githubusercontent.com/YounessXD/Text-To-Solution/main/Resources/icon.png</iconUrl>
+    <description>Build and modify Microsoft Dataverse / Dynamics 365 solutions from natural language inside XrmToolBox. Create tables, columns, and relationships, or load existing unmanaged solutions to apply validated, previewed changes to Main Forms, Views, JavaScript web resources, and native Business Rules (WF4 XAML) with per-table conversation history, version snapshots, 1-click rollback, and portable export/import. Supports Google Gemini and Anthropic Claude (BYOK).</description>
+    <summary>Natural-language Dataverse solution builder, surgical FormXML/View/Business Rule editor, and version rollback tool for XrmToolBox.</summary>
+    <releaseNotes>v1.2026.12.1:
+- Per-table conversational AI Assistant with context-aware follow-up refinements
+- Reverse-engineer existing unmanaged Dataverse solutions into Solution Explorer &amp; Live Inspector
+- Surgical Main Form XML, SavedQuery View (columns, sorting &amp; FetchXML filters), and JS event handler patching
+- Native Dynamics 365 Business Rule (WF4 XAML) generation compatible with the native Rule Designer
+- Schema validation &amp; Diff Preview dialog before deployment
+- Version history with before/after diffs, 1-click rollback, and portable .dvsnap.json export/import
+- Google Gemini and Anthropic Claude support (BYOK) with live Fetch Models discovery</releaseNotes>
+    <copyright>Copyright © 2026 Youness BARKA</copyright>
+    <tags>XrmToolBox Plugin Dataverse Dynamics365 PowerPlatform PowerApps AI Gemini Claude SolutionArchitect FormXML BusinessRules</tags>
     <dependencies>
       <dependency id="XrmToolBoxPackage" version="1.2025.10.74" />
     </dependencies>
   </metadata>
   <files>
-    <file src="bin\Release\DataverseAI.TextToSolution.dll" target="lib\net48\Plugins\DataverseAI.TextToSolution\DataverseAI.TextToSolution.dll" />
-    <file src="bin\Release\DataverseAI.TextToSolution.pdb" target="lib\net48\Plugins\DataverseAI.TextToSolution\DataverseAI.TextToSolution.pdb" />
-    <file src="bin\Release\Newtonsoft.Json.dll" target="lib\net48\Plugins\DataverseAI.TextToSolution\Newtonsoft.Json.dll" />
+    <file src="bin\Release\DataverseAI.TextToSolution.dll" target="lib\net48\Plugins\DataverseAI.TextToSolution.dll" />
+    <file src="Resources\icon.png" target="images\icon.png" />
+    <file src="README.md" target="README.md" />
+    <file src="LICENSE" target="LICENSE" />
   </files>
 </package>

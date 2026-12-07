@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 using DataverseAI.TextToSolution.AppCode.Models;
+using DataverseAI.TextToSolution.AppCode.Models.Modification.Contracts;
 
 namespace DataverseAI.TextToSolution.AppCode.Services.Modification
 {
@@ -13,7 +14,8 @@ namespace DataverseAI.TextToSolution.AppCode.Services.Modification
             List<TablePlan> relatedTables,
             string publisherPrefix,
             string userInstruction,
-            IEnumerable<string> selectedScopes = null)
+            IEnumerable<string> selectedScopes = null,
+            IEnumerable<AssistantChatTurn> conversationHistory = null)
         {
             if (targetTable == null) throw new ArgumentNullException("targetTable");
 
@@ -174,7 +176,37 @@ namespace DataverseAI.TextToSolution.AppCode.Services.Modification
                 sb.AppendLine();
             }
 
-            sb.AppendLine("=== USER MODIFICATION INSTRUCTION ===");
+            if (conversationHistory != null)
+            {
+                var recentTurns = conversationHistory
+                    .Where(t => t != null && (!string.IsNullOrWhiteSpace(t.Message) || !string.IsNullOrWhiteSpace(t.OutcomeSummary)))
+                    .ToList();
+                if (recentTurns.Count > 16)
+                {
+                    recentTurns = recentTurns.Skip(recentTurns.Count - 16).ToList();
+                }
+
+                if (recentTurns.Count > 0)
+                {
+                    sb.AppendLine("=== CONVERSATION HISTORY FOR THIS TABLE (MULTI-TURN CONTEXT) ===");
+                    sb.AppendLine("Use this full conversation history to resolve follow-ups, pronouns ('it', 'that', 'to the left', 'change 150 to 200 instead'), corrections to cancelled proposals, and iterative layout refinements:");
+                    for (int idx = 0; idx < recentTurns.Count; idx++)
+                    {
+                        var turn = recentTurns[idx];
+                        string roleLabel = string.Equals(turn.Role, "user", StringComparison.OrdinalIgnoreCase)
+                            ? "User"
+                            : (string.Equals(turn.Role, "assistant", StringComparison.OrdinalIgnoreCase) ? "Assistant" : "System");
+                        sb.AppendLine(string.Format("  [{0}] {1}: {2}", idx + 1, roleLabel, (turn.Message ?? "").Replace("\r\n", " ").Replace("\n", " ").Trim()));
+                        if (!string.IsNullOrWhiteSpace(turn.OutcomeSummary))
+                        {
+                            sb.AppendLine(string.Format("      -> Outcome: {0}", turn.OutcomeSummary.Replace("\r\n", " ").Replace("\n", " ").Trim()));
+                        }
+                    }
+                    sb.AppendLine();
+                }
+            }
+
+            sb.AppendLine("=== USER MODIFICATION INSTRUCTION (CURRENT TURN) ===");
             sb.AppendLine(string.Format("\"{0}\"", userInstruction != null ? userInstruction.Trim() : ""));
             if (selectedScopes != null)
             {
@@ -184,6 +216,14 @@ namespace DataverseAI.TextToSolution.AppCode.Services.Modification
                     sb.AppendLine(string.Format("Active UI Scopes Selected by User: [{0}]", string.Join(", ", scopeList)));
                 }
             }
+            sb.AppendLine();
+
+            sb.AppendLine("=== CONVERSATIONAL MODE & 'assistantMessage' ===");
+            sb.AppendLine("- ALWAYS populate 'assistantMessage' with a clear, friendly, concise reply in the user's language:");
+            sb.AppendLine("  * If you are making changes: briefly explain what you planned or corrected (e.g., 'Moved Note de gestion to the left of Capacité mini in section Gestion.').");
+            sb.AppendLine("  * If the user is ONLY asking a question, discussing, or explaining context without requesting a modification yet (e.g., 'what rules do I have?', 'explain this section', 'what happens if...'): answer their question clearly in 'assistantMessage' and return empty 'mainForm.tabs' ([]) and empty 'atomicOperations' ([]).");
+            sb.AppendLine("  * If the user is correcting a previous turn (even one that was cancelled): read the CONVERSATION HISTORY above carefully and apply their exact adjustment.");
+            sb.AppendLine("  * For horizontal column ordering inside a 2-column or 3-column section row: index 0 is LEFT, index 1 is MIDDLE/RIGHT, index 2 is RIGHT. When the user says 'move it to the left', put that field BEFORE the sibling field in the same row array!");
             sb.AppendLine();
 
             sb.AppendLine("=== ARCHITECTURAL CONTRACT & MULTI-ACTION ATOMIC ARSENAL ===");
@@ -469,6 +509,7 @@ namespace DataverseAI.TextToSolution.AppCode.Services.Modification
             return @"{
   ""type"": ""object"",
   ""properties"": {
+    ""assistantMessage"": { ""type"": ""string"" },
     ""mainForm"": {
       ""type"": ""object"",
       ""properties"": {
