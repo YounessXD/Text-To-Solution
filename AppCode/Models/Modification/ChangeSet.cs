@@ -113,7 +113,7 @@ namespace DataverseAI.TextToSolution.AppCode.Models.Modification
 
         public bool HasDeletions
         {
-            get { return Changes != null && Changes.Any(c => c.IsDeletion); }
+            get { return Changes != null && Changes.Any(c => c != null && c.IsDeletion); }
         }
 
         public int Count

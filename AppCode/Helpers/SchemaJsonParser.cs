@@ -93,7 +93,8 @@ namespace DataverseAI.TextToSolution.AppCode.Helpers
                 table.PrimaryAttributeName = SanitizeSchemaName(table.PrimaryAttributeName);
                 if (table.Attributes != null)
                 {
-                    table.Attributes.RemoveAll(a => a.SchemaName.EndsWith(".js", StringComparison.OrdinalIgnoreCase) || 
+                    table.Attributes.RemoveAll(a => a == null || string.IsNullOrWhiteSpace(a.SchemaName) ||
+                                                    a.SchemaName.EndsWith(".js", StringComparison.OrdinalIgnoreCase) || 
                                                     a.SchemaName.EndsWith(".dll", StringComparison.OrdinalIgnoreCase));
                     foreach (var attr in table.Attributes)
                     {
@@ -102,6 +103,7 @@ namespace DataverseAI.TextToSolution.AppCode.Helpers
                 }
                 if (table.Relationships != null)
                 {
+                    table.Relationships.RemoveAll(r => r == null);
                     foreach (var rel in table.Relationships)
                     {
                         rel.ParentTable = SanitizeSchemaName(rel.ParentTable);
@@ -218,7 +220,9 @@ namespace DataverseAI.TextToSolution.AppCode.Helpers
 
             string prefix = (plan.Solution != null && !string.IsNullOrWhiteSpace(plan.Solution.PublisherPrefix))
                 ? plan.Solution.PublisherPrefix.Trim().ToLowerInvariant()
-                : "dxc";
+                : "ai";
+
+            plan.Tables.RemoveAll(t => t == null);
 
             // List of known plugins or script prefixes to strip if they sneak into attributes
             var illegalColumnPrefixes = new[] { "pwd_", "prd_", "plugin_", "script_" };
@@ -251,7 +255,8 @@ namespace DataverseAI.TextToSolution.AppCode.Helpers
                 if (table.Attributes != null)
                 {
                     // Fix Glitch #3 & Point 4: Remove attributes ending with .js or .dll, or matching plugin/workflow names (pwd_*, prd_*, blockduplicate, etc.)
-                    table.Attributes.RemoveAll(a => 
+                    table.Attributes.RemoveAll(a =>
+                        a == null || string.IsNullOrWhiteSpace(a.SchemaName) ||
                         a.SchemaName.EndsWith(".js", StringComparison.OrdinalIgnoreCase) || 
                         a.SchemaName.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) ||
                         (a.SchemaName.StartsWith("pwd_", StringComparison.OrdinalIgnoreCase) && a.SchemaName.Contains("renseigner")) ||
@@ -264,6 +269,7 @@ namespace DataverseAI.TextToSolution.AppCode.Helpers
                     // Pre-clean: Fix Point 2 (Empty ParentTable in Relationships)
                     if (table.Relationships != null)
                     {
+                        table.Relationships.RemoveAll(r => r == null);
                         foreach (var rel in table.Relationships)
                         {
                             rel.LookupAttributeSchemaName = SanitizeSchemaName(rel.LookupAttributeSchemaName);
@@ -611,6 +617,7 @@ namespace DataverseAI.TextToSolution.AppCode.Helpers
         public static SolutionPlan ApplyAssistantDelta(string rawJson, SolutionPlan currentPlan)
         {
             if (currentPlan == null) currentPlan = new SolutionPlan();
+            if (currentPlan.Tables == null) currentPlan.Tables = new List<TablePlan>();
             string cleaned = CleanJsonString(rawJson);
             if (string.IsNullOrWhiteSpace(cleaned)) return currentPlan;
 

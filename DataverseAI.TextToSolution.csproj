@@ -98,6 +98,7 @@
     </Compile>
     <Compile Include="Tests\DiffEngineTests.cs" />
     <Compile Include="Tests\XmlPatcherTests.cs" />
+    <Compile Include="Tests\UiAndEdgeCaseTests.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />
     <Compile Include="TextToSolutionControl.cs">
       <SubType>UserControl</SubType>

@@ -14,5 +14,5 @@ using System.Runtime.InteropServices;
 [assembly: Guid("b294e5a1-7788-466f-b2b9-e4a8a071d234")]
 
 // IMPORTANT: AssemblyVersion & AssemblyFileVersion MUST strictly match <version> in DataverseAI.TextToSolution.nuspec
-[assembly: AssemblyVersion("1.2026.12.1")]
-[assembly: AssemblyFileVersion("1.2026.12.1")]
+[assembly: AssemblyVersion("1.2026.12.2")]
+[assembly: AssemblyFileVersion("1.2026.12.2")]

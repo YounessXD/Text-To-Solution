@@ -1,18 +1,10 @@
-<p align="center">
-  <img src="https://raw.githubusercontent.com/YounessXD/Text-To-Solution/main/Resources/icon.png" alt="Text-to-Solution AI" width="88" height="88" />
-</p>
+# Text-to-Solution AI
 
-<h1 align="center">Text-to-Solution AI</h1>
+An XrmToolBox plugin for building and modifying Microsoft Dataverse / Dynamics 365 solutions from natural language.
 
-<p align="center">
-  An XrmToolBox plugin for building and modifying Microsoft Dataverse / Dynamics 365 solutions from natural language.
-</p>
-
-<p align="center">
-  <a href="https://www.xrmtoolbox.com/"><img src="https://img.shields.io/badge/XrmToolBox-Plugin-0078D4?style=flat-square" alt="XrmToolBox" /></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-green?style=flat-square" alt="MIT License" /></a>
-  <img src="https://img.shields.io/badge/.NET%20Framework-4.8-512BD4?style=flat-square" alt=".NET 4.8" />
-</p>
+[![XrmToolBox](https://img.shields.io/badge/XrmToolBox-Plugin-0078D4?style=flat-square)](https://www.xrmtoolbox.com/)
+[![MIT License](https://img.shields.io/badge/License-MIT-green?style=flat-square)](https://github.com/YounessXD/Text-To-Solution/blob/main/LICENSE)
+![.NET 4.8](https://img.shields.io/badge/.NET%20Framework-4.8-512BD4?style=flat-square)
 
 ## What It Does
 

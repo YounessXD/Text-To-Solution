@@ -2,7 +2,7 @@
 <package xmlns="http://schemas.microsoft.com/packaging/2013/05/nuspec.xsd">
   <metadata>
     <id>DataverseAI.TextToSolution</id>
-    <version>1.2026.12.1</version>
+    <version>1.2026.12.2</version>
     <title>Text-to-Solution AI</title>
     <authors>Youness BARKA</authors>
     <owners>Youness BARKA</owners>
@@ -13,7 +13,13 @@
     <iconUrl>https://raw.githubusercontent.com/YounessXD/Text-To-Solution/main/Resources/icon.png</iconUrl>
     <description>Build and modify Microsoft Dataverse / Dynamics 365 solutions from natural language inside XrmToolBox. Create tables, columns, and relationships, or load existing unmanaged solutions to apply validated, previewed changes to Main Forms, Views, JavaScript web resources, and native Business Rules (WF4 XAML) with per-table conversation history, version snapshots, 1-click rollback, and portable export/import. Supports Google Gemini and Anthropic Claude (BYOK).</description>
     <summary>Natural-language Dataverse solution builder, surgical FormXML/View/Business Rule editor, and version rollback tool for XrmToolBox.</summary>
-    <releaseNotes>v1.2026.12.1:
+    <releaseNotes>v1.2026.12.2:
+- Fixed NullReferenceException when clicking "Generate Solution Schema" on a fresh install before opening Settings
+- Wired Dataverse actions (Load Solution, Refresh, Deploy, Clean) through XrmToolBox ExecuteMethod to automatically prompt for a connection when disconnected
+- Hardened null-safety and async disposal across Settings, Diff Preview, Version History, AI Assistant, and JSON parsers
+- Improved NuGet package README Markdown rendering
+
+v1.2026.12.1:
 - Per-table conversational AI Assistant with context-aware follow-up refinements
 - Reverse-engineer existing unmanaged Dataverse solutions into Solution Explorer &amp; Live Inspector
 - Surgical Main Form XML, SavedQuery View (columns, sorting &amp; FetchXML filters), and JS event handler patching

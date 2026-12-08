@@ -16,8 +16,8 @@ namespace DataverseAI.TextToSolution.Forms
 
         public CleanSolutionDialog(string initialSolutionUniqueName, string initialPublisherPrefix)
         {
-            SolutionUniqueName = initialSolutionUniqueName ?? "AMDIE";
-            PublisherPrefix = initialPublisherPrefix ?? "dxc";
+            SolutionUniqueName = !string.IsNullOrWhiteSpace(initialSolutionUniqueName) ? initialSolutionUniqueName : "MyCustomSolution";
+            PublisherPrefix = !string.IsNullOrWhiteSpace(initialPublisherPrefix) ? initialPublisherPrefix : "ai";
             InitializeComponent();
         }
 
@@ -86,8 +86,8 @@ namespace DataverseAI.TextToSolution.Forms
             _txtSolutionUniqueName = new TextBox { Text = SolutionUniqueName, Dock = DockStyle.Fill, Font = new Font("Segoe UI", 9.5F) };
             _txtPrefix = new TextBox { Text = PublisherPrefix, Dock = DockStyle.Fill, Font = new Font("Segoe UI", 9.5F) };
 
-            layoutInputs.Controls.Add(new Label { Text = "Solution Unique Name (e.g. AMDIE):", AutoSize = true }, 0, 0);
-            layoutInputs.Controls.Add(new Label { Text = "Publisher Prefix (e.g. dxc):", AutoSize = true }, 1, 0);
+            layoutInputs.Controls.Add(new Label { Text = "Solution Unique Name (e.g. MyCustomSolution):", AutoSize = true }, 0, 0);
+            layoutInputs.Controls.Add(new Label { Text = "Publisher Prefix (e.g. ai):", AutoSize = true }, 1, 0);
             layoutInputs.Controls.Add(_txtSolutionUniqueName, 0, 1);
             layoutInputs.Controls.Add(_txtPrefix, 1, 1);
             gbInputs.Controls.Add(layoutInputs);
@@ -180,7 +180,7 @@ namespace DataverseAI.TextToSolution.Forms
 
             if (string.IsNullOrWhiteSpace(pfx))
             {
-                MessageBox.Show("Please specify the Publisher Prefix (e.g. dxc).", "Validation", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show("Please specify the Publisher Prefix (e.g. ai).", "Validation", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 _txtPrefix.Focus();
                 return;
             }

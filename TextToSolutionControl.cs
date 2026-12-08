@@ -42,7 +42,9 @@ namespace DataverseAI.TextToSolution
                 versionText);
             MessageBox.Show(this, aboutMessage, "About Text-to-Solution AI", MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
-        private PluginSettings _settings;
+        private PluginSettings _settings = new PluginSettings();
+        private bool _settingsLoadedFromStore = false;
+        private bool _welcomeShown = false;
         private SolutionPlan _currentPlan;
         private readonly AiService _aiService;
 
@@ -154,6 +156,43 @@ namespace DataverseAI.TextToSolution
         {
             _aiService = new AiService();
             InitializeComponent();
+            EnsureSettingsLoaded();
+            EnsureWelcomeInitialized();
+        }
+
+        private void EnsureSettingsLoaded()
+        {
+            if (!_settingsLoadedFromStore)
+            {
+                try
+                {
+                    PluginSettings loaded;
+                    if (SettingsManager.Instance.TryLoad(typeof(TextToSolutionControl), out loaded) && loaded != null)
+                    {
+                        _settings = loaded;
+                    }
+                    else if (_settings == null)
+                    {
+                        _settings = new PluginSettings();
+                    }
+                    _settingsLoadedFromStore = true;
+                }
+                catch
+                {
+                    if (_settings == null) _settings = new PluginSettings();
+                }
+            }
+
+            if (_settings == null) _settings = new PluginSettings();
+            if (string.IsNullOrWhiteSpace(_settings.AiProvider)) _settings.AiProvider = "Gemini";
+        }
+
+        private void EnsureWelcomeInitialized()
+        {
+            if (_welcomeShown) return;
+            _welcomeShown = true;
+            AppendChatMessage("System", "Welcome to Text-to-Solution AI!\nDescribe the tables, fields, and relationships you need, or select a template on the left. You can also load an existing unmanaged solution from Dataverse using the dropdown above to reverse-engineer and modify it with the AI Assistant!");
+            UpdateConnectionStatus();
         }
 
         private void InitializeComponent()
@@ -193,7 +232,7 @@ namespace DataverseAI.TextToSolution
                 _tsbLoadSolution.Enabled = (_tscSolutions.SelectedItem != null && this.Service != null);
             };
 
-            _tsbLoadSolution = new ToolStripButton("📂 Load", null, (s, e) => LoadSelectedSolution())
+            _tsbLoadSolution = new ToolStripButton("📂 Load", null, (s, e) => ExecuteMethod(LoadSelectedSolution))
             {
                 Font = new Font("Segoe UI", 9F, FontStyle.Bold),
                 ForeColor = ColPrimary,
@@ -202,12 +241,12 @@ namespace DataverseAI.TextToSolution
                 ToolTipText = "Load & reverse-engineer the selected Dataverse solution"
             };
 
-            _tsbRefreshSolutions = new ToolStripButton("🔄", null, (s, e) => LoadUnmanagedSolutionsDropdown())
+            _tsbRefreshSolutions = new ToolStripButton("🔄", null, (s, e) => ExecuteMethod(LoadUnmanagedSolutionsDropdown))
             {
-                ToolTipText = "Refresh unmanaged solutions list"
+                ToolTipText = "Refresh unmanaged solutions list (connects to Dataverse if needed)"
             };
 
-            _tsbDeploy = new ToolStripButton("🚀 Deploy", null, (s, e) => StartDeployment())
+            _tsbDeploy = new ToolStripButton("🚀 Deploy", null, (s, e) => RequestDeployment())
             {
                 Enabled = false,
                 ForeColor = ColPrimary,
@@ -243,7 +282,7 @@ namespace DataverseAI.TextToSolution
             var miSettings = new ToolStripMenuItem("⚙️ AI Settings (Gemini / Claude)...", null, TsbSettings_Click) { Font = new Font("Segoe UI", 9F, FontStyle.Bold) };
             var miExport = new ToolStripMenuItem("📤 Export Schema (.json)...", null, TsbExportJson_Click) { Enabled = false };
             var miClearChat = new ToolStripMenuItem("🧹 Clear AI Chat History", null, TsbClearChat_Click);
-            var miClean = new ToolStripMenuItem("🗑️ Clean / Wipe Solution Components...", null, (s, e) => StartSolutionCleanup())
+            var miClean = new ToolStripMenuItem("🗑️ Clean / Wipe Solution Components...", null, (s, e) => ExecuteMethod(StartSolutionCleanup))
             {
                 ForeColor = ColDanger,
                 Font = new Font("Segoe UI", 9F, FontStyle.Bold)
@@ -1078,7 +1117,7 @@ namespace DataverseAI.TextToSolution
                 Margin = new Padding(0, 0, 12, 0)
             };
             _btnDeployFromSchema.FlatAppearance.BorderSize = 0;
-            _btnDeployFromSchema.Click += (s, e) => StartDeployment();
+            _btnDeployFromSchema.Click += (s, e) => RequestDeployment();
 
             _btnCleanFromSchema = new Button
             {
@@ -1092,7 +1131,7 @@ namespace DataverseAI.TextToSolution
                 Cursor = Cursors.Hand
             };
             _btnCleanFromSchema.FlatAppearance.BorderColor = ColDanger;
-            _btnCleanFromSchema.Click += (s, e) => StartSolutionCleanup();
+            _btnCleanFromSchema.Click += (s, e) => ExecuteMethod(StartSolutionCleanup);
 
             pnlActRow.Controls.Add(_btnDeployFromSchema);
             pnlActRow.Controls.Add(_btnCleanFromSchema);
@@ -1927,7 +1966,8 @@ namespace DataverseAI.TextToSolution
 
         private void UpdateDiffSummary()
         {
-            if (_currentPlan == null) return;
+            if (_currentPlan == null || _rtbSummary == null || _rtbSummary.IsDisposed) return;
+            if (_currentPlan.Tables == null) _currentPlan.Tables = new List<TablePlan>();
 
             int createCount = 0;
             int updateCount = 0;
@@ -2084,10 +2124,17 @@ namespace DataverseAI.TextToSolution
                 return;
             }
 
-            if (_settings == null || (string.IsNullOrWhiteSpace(_settings.GeminiApiKey) && string.IsNullOrWhiteSpace(_settings.ClaudeApiKey)))
+            EnsureSettingsLoaded();
+            bool hasAssistantKey = string.Equals(_settings.AiProvider, "Claude", StringComparison.OrdinalIgnoreCase)
+                ? !string.IsNullOrWhiteSpace(_settings.ClaudeApiKey)
+                : !string.IsNullOrWhiteSpace(_settings.GeminiApiKey);
+            if (!hasAssistantKey)
             {
-                MessageBox.Show("Please configure your AI API key in Settings first.", "API Key Required", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                TsbSettings_Click(null, null);
+                string keyPrompt = string.Format("Your {0} API key is not configured yet.\nWould you like to open Settings now to enter it?", _settings.AiProvider);
+                if (MessageBox.Show(this, keyPrompt, "API Key Required", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
+                {
+                    OpenSettingsDialog();
+                }
                 return;
             }
 
@@ -2792,13 +2839,8 @@ namespace DataverseAI.TextToSolution
 
         private void TextToSolutionControl_Load(object sender, EventArgs e)
         {
-            if (!SettingsManager.Instance.TryLoad(typeof(TextToSolutionControl), out _settings))
-            {
-                _settings = new PluginSettings();
-            }
-
-            AppendChatMessage("System", "Welcome to Text-to-Solution AI!\nDescribe the tables, fields, and relationships you need, or select a template on the left. You can also load an existing unmanaged solution from Dataverse using the dropdown above to reverse-engineer and modify it with the AI Assistant!");
-            UpdateConnectionStatus();
+            EnsureSettingsLoaded();
+            EnsureWelcomeInitialized();
             if (this.Service != null)
             {
                 LoadUnmanagedSolutionsDropdown();
@@ -2821,20 +2863,23 @@ namespace DataverseAI.TextToSolution
                 ? _currentPlan.Solution.Version
                 : (_txtSolVersion != null && !string.IsNullOrWhiteSpace(_txtSolVersion.Text) ? _txtSolVersion.Text.Trim() : "1.0.0.0");
 
-            if (this.ConnectionDetail != null)
+            if (_tslConnectionStatus != null)
             {
-                string orgLabel = !string.IsNullOrWhiteSpace(this.ConnectionDetail.OrganizationFriendlyName)
-                    ? this.ConnectionDetail.OrganizationFriendlyName
-                    : this.ConnectionDetail.Organization;
-                _tslConnectionStatus.Text = string.Format("● Connected: {0}", orgLabel);
-                _tslConnectionStatus.ForeColor = ColSuccess;
-                if (_tsbLoadSolution != null) _tsbLoadSolution.Enabled = (_tscSolutions != null && _tscSolutions.SelectedItem != null);
-            }
-            else
-            {
-                _tslConnectionStatus.Text = "● Not connected";
-                _tslConnectionStatus.ForeColor = ColDanger;
-                if (_tsbLoadSolution != null) _tsbLoadSolution.Enabled = false;
+                if (this.ConnectionDetail != null)
+                {
+                    string orgLabel = !string.IsNullOrWhiteSpace(this.ConnectionDetail.OrganizationFriendlyName)
+                        ? this.ConnectionDetail.OrganizationFriendlyName
+                        : this.ConnectionDetail.Organization;
+                    _tslConnectionStatus.Text = string.Format("● Connected: {0}", orgLabel);
+                    _tslConnectionStatus.ForeColor = ColSuccess;
+                    if (_tsbLoadSolution != null) _tsbLoadSolution.Enabled = (_tscSolutions != null && _tscSolutions.SelectedItem != null);
+                }
+                else
+                {
+                    _tslConnectionStatus.Text = "● Not connected";
+                    _tslConnectionStatus.ForeColor = ColDanger;
+                    if (_tsbLoadSolution != null) _tsbLoadSolution.Enabled = false;
+                }
             }
 
             if (_currentPlan != null && _currentPlan.Solution != null)
@@ -2842,9 +2887,10 @@ namespace DataverseAI.TextToSolution
                 string solUnique = !string.IsNullOrWhiteSpace(_currentPlan.Solution.UniqueName)
                     ? _currentPlan.Solution.UniqueName
                     : _currentPlan.Solution.DisplayName;
+                string defaultPfx = (_settings != null && !string.IsNullOrWhiteSpace(_settings.DefaultPublisherPrefix)) ? _settings.DefaultPublisherPrefix : "ai";
                 string pfx = !string.IsNullOrWhiteSpace(_currentPlan.Solution.PublisherPrefix)
                     ? _currentPlan.Solution.PublisherPrefix
-                    : "dxc";
+                    : defaultPfx;
                 int tblCount = _currentPlan.Tables != null ? _currentPlan.Tables.Count : 0;
 
                 if (_lblSidebarSolution != null)
@@ -2943,7 +2989,7 @@ namespace DataverseAI.TextToSolution
                     if (loadedPlan != null && loadedPlan.Tables != null)
                     {
                         string pfx = (loadedPlan.Solution != null && !string.IsNullOrWhiteSpace(loadedPlan.Solution.PublisherPrefix))
-                            ? loadedPlan.Solution.PublisherPrefix : "dxc";
+                            ? loadedPlan.Solution.PublisherPrefix : "ai";
                         string planJson = SolutionHistoryService.SerializeSolutionPlan(loadedPlan);
                         var existingCommits = SolutionHistoryService.GetCommits(solUniqueName);
 
@@ -3031,13 +3077,15 @@ namespace DataverseAI.TextToSolution
 
         private void GenerationTimer_Tick(object sender, EventArgs e)
         {
+            if (this.IsDisposed) return;
+            EnsureSettingsLoaded();
             _secondsElapsed++;
 
             string statusText;
             if (_secondsElapsed <= 2)
             {
-                statusText = string.Format("Calling {0} ({1})... Sending architectural prompt...", 
-                    _settings.AiProvider, 
+                statusText = string.Format("Calling {0} ({1})... Sending architectural prompt...",
+                    _settings.AiProvider,
                     (_settings.AiProvider == "Claude" ? _settings.ClaudeModel : _settings.GeminiModel));
             }
             else if (_secondsElapsed <= 5)
@@ -3057,33 +3105,36 @@ namespace DataverseAI.TextToSolution
                 statusText = "Validating JSON schema structure and preparing review architecture...";
             }
 
-            _lblGeneratingTitle.Text = string.Format("🤖 AI is Generating Solution Schema... ({0}s elapsed)", _secondsElapsed);
-            _lblGeneratingDetail.Text = statusText;
-            _btnSend.Text = string.Format("⏳ Generating ({0}s)...", _secondsElapsed);
-            _lblChatStatus.Text = string.Format("⏳ {0} ({1}s)", statusText, _secondsElapsed);
+            if (_lblGeneratingTitle != null) _lblGeneratingTitle.Text = string.Format("🤖 AI is Generating Solution Schema... ({0}s elapsed)", _secondsElapsed);
+            if (_lblGeneratingDetail != null) _lblGeneratingDetail.Text = statusText;
+            if (_btnSend != null) _btnSend.Text = string.Format("⏳ Generating ({0}s)...", _secondsElapsed);
+            if (_lblChatStatus != null) _lblChatStatus.Text = string.Format("⏳ {0} ({1}s)", statusText, _secondsElapsed);
 
-            _pnlGenerating.Refresh();
-            _btnSend.Refresh();
-            _lblChatStatus.Refresh();
+            if (_pnlGenerating != null) _pnlGenerating.Refresh();
+            if (_btnSend != null) _btnSend.Refresh();
+            if (_lblChatStatus != null) _lblChatStatus.Refresh();
         }
 
         private async void BtnSend_Click(object sender, EventArgs e)
         {
             if (_isGenerating) return;
+            EnsureSettingsLoaded();
 
-            string prompt = _txtPrompt.Text.Trim();
+            string prompt = (_txtPrompt != null && _txtPrompt.Text != null) ? _txtPrompt.Text.Trim() : "";
             if (string.IsNullOrWhiteSpace(prompt) || prompt.StartsWith("Describe the solution"))
             {
-                MessageBox.Show("Please enter a description for the solution you want to build.", "Prompt Required", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show(this, "Please enter a description for the solution you want to build.", "Prompt Required", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
 
-            // Check API Key
-            bool hasKey = (_settings.AiProvider == "Claude") ? !string.IsNullOrWhiteSpace(_settings.ClaudeApiKey) : !string.IsNullOrWhiteSpace(_settings.GeminiApiKey);
+            // Check API Key for active provider
+            bool hasKey = string.Equals(_settings.AiProvider, "Claude", StringComparison.OrdinalIgnoreCase)
+                ? !string.IsNullOrWhiteSpace(_settings.ClaudeApiKey)
+                : !string.IsNullOrWhiteSpace(_settings.GeminiApiKey);
             if (!hasKey)
             {
                 string msg = string.Format("Your {0} API key is not configured yet.\nWould you like to open Settings now to enter it?", _settings.AiProvider);
-                var dialogResult = MessageBox.Show(msg, "API Key Required", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+                var dialogResult = MessageBox.Show(this, msg, "API Key Required", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
                 if (dialogResult == DialogResult.Yes)
                 {
                     OpenSettingsDialog();
@@ -3096,7 +3147,9 @@ namespace DataverseAI.TextToSolution
             _secondsElapsed = 0;
             this.Cursor = Cursors.WaitCursor;
 
-            string activeModel = (_settings.AiProvider == "Claude" ? _settings.ClaudeModel : _settings.GeminiModel);
+            string activeModel = string.Equals(_settings.AiProvider, "Claude", StringComparison.OrdinalIgnoreCase)
+                ? _settings.ClaudeModel
+                : _settings.GeminiModel;
 
             // Instant visual feedback: Amber button, visible progress banner, dynamic title
             _btnSend.Text = "⏳ Generating (0s)...";
@@ -3121,7 +3174,7 @@ namespace DataverseAI.TextToSolution
             Application.DoEvents();
 
             // Start live timer
-            _generationTimer.Start();
+            if (_generationTimer != null) _generationTimer.Start();
 
             try
             {
@@ -3130,6 +3183,7 @@ namespace DataverseAI.TextToSolution
                 {
                     plan = await _aiService.GenerateEnterpriseSolutionAsync(prompt, _settings, (agentStatus, curr, tot) =>
                     {
+                        if (this.IsDisposed) return;
                         _lblGeneratingTitle.Text = string.Format("🤖 [Enterprise Mode] {0}", agentStatus);
                         _lblGeneratingDetail.Text = agentStatus;
                         _lblChatStatus.Text = string.Format("⏳ {0}", agentStatus);
@@ -3144,6 +3198,22 @@ namespace DataverseAI.TextToSolution
                     plan = await _aiService.GenerateSolutionAsync(prompt, _settings);
                 }
 
+                if (plan == null)
+                {
+                    throw new InvalidOperationException("The AI returned an empty solution plan. Please try again with a more detailed prompt.");
+                }
+                if (plan.Solution == null)
+                {
+                    plan.Solution = new SolutionMetadataPlan
+                    {
+                        DisplayName = "Generated Solution",
+                        UniqueName = "GeneratedSolution",
+                        PublisherPrefix = !string.IsNullOrWhiteSpace(_settings.DefaultPublisherPrefix) ? _settings.DefaultPublisherPrefix : "ai",
+                        Version = "1.0.0.0"
+                    };
+                }
+                if (plan.Tables == null) plan.Tables = new List<TablePlan>();
+
                 _currentPlan = plan;
 
                 string aiMessage = string.Format(
@@ -3153,19 +3223,19 @@ namespace DataverseAI.TextToSolution
                     "• Form Layout: 3 Columns with Sections (General, Details, Notes)\n" +
                     "• Navigation: SiteMap Group auto-injection\n\n" +
                     "{4}\n\n" +
-                    "👉 Switched to 'Schema Review' tab so you can review and select what to deploy.",
+                    "👉 Switched to 'Workspace' so you can review and deploy.",
                     plan.Solution.DisplayName,
                     plan.Solution.UniqueName,
                     plan.Tables.Count,
-                    string.Join(", ", plan.Tables.Select(t => t.DisplayName)),
-                    plan.Summary);
+                    string.Join(", ", plan.Tables.Where(t => t != null).Select(t => t.DisplayName)),
+                    plan.Summary ?? string.Empty);
 
                 AppendChatMessage("AI Architect", aiMessage);
 
                 RenderSchemaPlan(plan);
-                _tsbDeploy.Enabled = true;
-                _btnDeployFromSchema.Enabled = true;
-                _tsbExportJson.Enabled = true;
+                if (_tsbDeploy != null) _tsbDeploy.Enabled = true;
+                if (_btnDeployFromSchema != null) _btnDeployFromSchema.Enabled = true;
+                if (_tsbExportJson != null) _tsbExportJson.Enabled = true;
 
                 SwitchMainView("workspace");
                 _lblChatStatus.Text = "Schema generated! Review items and click Deploy.";
@@ -3173,18 +3243,21 @@ namespace DataverseAI.TextToSolution
             catch (Exception ex)
             {
                 AppendChatMessage("Error", "Failed to generate solution schema:\n" + ex.Message);
-                _lblChatStatus.Text = "Error generating schema. Check API key or prompt.";
-                MessageBox.Show("Error generating solution schema:\n\n" + ex.Message, "AI Generation Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                if (_lblChatStatus != null) _lblChatStatus.Text = "Error generating schema. Check API key or prompt.";
+                MessageBox.Show(this, "Error generating solution schema:\n\n" + ex.Message, "AI Generation Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
             finally
             {
-                _generationTimer.Stop();
-                _pnlGenerating.Visible = false;
-                _btnSend.Text = "Generate Solution Schema";
-                _btnSend.BackColor = Color.FromArgb(0, 120, 212);
-                _btnSend.ForeColor = Color.White;
-                _btnSend.Cursor = Cursors.Hand;
-                _lblChatStatus.ForeColor = Color.Gray;
+                if (_generationTimer != null) _generationTimer.Stop();
+                if (_pnlGenerating != null) _pnlGenerating.Visible = false;
+                if (_btnSend != null)
+                {
+                    _btnSend.Text = "✨ Generate Solution Schema";
+                    _btnSend.BackColor = ColPrimary;
+                    _btnSend.ForeColor = Color.White;
+                    _btnSend.Cursor = Cursors.Hand;
+                }
+                if (_lblChatStatus != null) _lblChatStatus.ForeColor = ColMuted;
                 _isGenerating = false;
                 this.Cursor = Cursors.Default;
             }
@@ -3192,6 +3265,14 @@ namespace DataverseAI.TextToSolution
 
         private void AppendChatMessage(string sender, string message)
         {
+            if (_rtbChat == null || _rtbChat.IsDisposed) return;
+            if (_rtbChat.InvokeRequired)
+            {
+                try { _rtbChat.BeginInvoke(new Action<string, string>(AppendChatMessage), sender, message); }
+                catch { }
+                return;
+            }
+
             _rtbChat.SelectionStart = _rtbChat.TextLength;
             _rtbChat.SelectionLength = 0;
 
@@ -3206,7 +3287,7 @@ namespace DataverseAI.TextToSolution
 
             _rtbChat.SelectionFont = new Font("Segoe UI", 9.5F, FontStyle.Regular);
             _rtbChat.SelectionColor = Color.FromArgb(32, 31, 30);
-            _rtbChat.AppendText(message + "\n\n");
+            _rtbChat.AppendText((message ?? string.Empty) + "\n\n");
             _rtbChat.ScrollToCaret();
         }
 
@@ -3217,6 +3298,18 @@ namespace DataverseAI.TextToSolution
         private void RenderSchemaPlan(SolutionPlan plan)
         {
             if (plan == null) return;
+            _currentPlan = plan;
+            if (plan.Solution == null)
+            {
+                plan.Solution = new SolutionMetadataPlan
+                {
+                    DisplayName = "Untitled Solution",
+                    UniqueName = "UntitledSolution",
+                    PublisherPrefix = (_settings != null && !string.IsNullOrWhiteSpace(_settings.DefaultPublisherPrefix)) ? _settings.DefaultPublisherPrefix : "ai",
+                    Version = "1.0.0.0"
+                };
+            }
+            if (plan.Tables == null) plan.Tables = new List<TablePlan>();
 
             PopulateTargetTableDropdown();
 
@@ -3440,18 +3533,33 @@ namespace DataverseAI.TextToSolution
 
         #region Deployment Execution
 
+        private void RequestDeployment()
+        {
+            if (_currentPlan == null)
+            {
+                MessageBox.Show(this, "Please generate or import a solution schema first.", "No Schema", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            ExecuteMethod(StartDeployment);
+        }
+
         private void StartDeployment()
         {
             if (_currentPlan == null)
             {
-                MessageBox.Show("Please generate or import a solution schema first.", "No Schema", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show(this, "Please generate or import a solution schema first.", "No Schema", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
 
             if (this.Service == null)
             {
-                MessageBox.Show("You are not connected to a Dataverse environment.\nPlease connect via the XrmToolBox connection manager first.", "Not Connected", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show(this, "You are not connected to a Dataverse environment.\nPlease connect via the XrmToolBox connection manager first.", "Not Connected", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
+            }
+
+            if (_currentPlan.Solution == null)
+            {
+                _currentPlan.Solution = new SolutionMetadataPlan();
             }
 
             // Sync top textboxes & checkboxes back into plan
@@ -3501,7 +3609,7 @@ namespace DataverseAI.TextToSolution
                     );
 
                     string pfx = (_currentPlan != null && _currentPlan.Solution != null && !string.IsNullOrWhiteSpace(_currentPlan.Solution.PublisherPrefix))
-                        ? _currentPlan.Solution.PublisherPrefix : "dxc";
+                        ? _currentPlan.Solution.PublisherPrefix : "ai";
                     string solName = (_currentPlan != null && _currentPlan.Solution != null && !string.IsNullOrWhiteSpace(_currentPlan.Solution.UniqueName))
                         ? _currentPlan.Solution.UniqueName : "DefaultSolution";
                     string beforePlanJson = SolutionHistoryService.SerializeSolutionPlan(_currentPlan);
@@ -3604,7 +3712,7 @@ namespace DataverseAI.TextToSolution
                 return;
             }
 
-            string initialSol = "AMDIE";
+            string initialSol = "MyCustomSolution";
             if (_txtSolUniqueName != null && !string.IsNullOrWhiteSpace(_txtSolUniqueName.Text))
             {
                 initialSol = _txtSolUniqueName.Text.Trim();
@@ -3614,7 +3722,8 @@ namespace DataverseAI.TextToSolution
                 initialSol = _currentPlan.Solution.UniqueName;
             }
 
-            string initialPfx = "dxc";
+            EnsureSettingsLoaded();
+            string initialPfx = !string.IsNullOrWhiteSpace(_settings.DefaultPublisherPrefix) ? _settings.DefaultPublisherPrefix : "ai";
             if (_txtSolPrefix != null && !string.IsNullOrWhiteSpace(_txtSolPrefix.Text))
             {
                 initialPfx = _txtSolPrefix.Text.Trim();
@@ -3784,14 +3893,23 @@ namespace DataverseAI.TextToSolution
 
         private void OpenSettingsDialog()
         {
+            EnsureSettingsLoaded();
             using (var dlg = new SettingsDialog(_settings))
             {
                 if (dlg.ShowDialog(this) == DialogResult.OK)
                 {
-                    _settings = dlg.CurrentSettings;
-                    SettingsManager.Instance.Save(typeof(TextToSolutionControl), _settings);
-                    string activeModel = (_settings.AiProvider == "Claude" ? _settings.ClaudeModel : _settings.GeminiModel);
-                    _lblChatStatus.Text = string.Format("Configured AI: {0} ({1})", _settings.AiProvider, activeModel);
+                    _settings = dlg.CurrentSettings ?? new PluginSettings();
+                    _settingsLoadedFromStore = true;
+                    try
+                    {
+                        SettingsManager.Instance.Save(typeof(TextToSolutionControl), _settings);
+                    }
+                    catch { }
+                    string activeModel = string.Equals(_settings.AiProvider, "Claude", StringComparison.OrdinalIgnoreCase)
+                        ? _settings.ClaudeModel
+                        : _settings.GeminiModel;
+                    if (_lblChatStatus != null)
+                        _lblChatStatus.Text = string.Format("Configured AI: {0} ({1})", _settings.AiProvider, activeModel);
                 }
             }
         }
@@ -3800,13 +3918,21 @@ namespace DataverseAI.TextToSolution
         {
             if (_currentPlan == null) return;
 
-            using (var sfd = new SaveFileDialog { Filter = "JSON Files (*.json)|*.json", FileName = string.Format("{0}_schema.json", _currentPlan.Solution.UniqueName) })
+            string rawName = (_currentPlan.Solution != null && !string.IsNullOrWhiteSpace(_currentPlan.Solution.UniqueName))
+                ? _currentPlan.Solution.UniqueName
+                : "Solution";
+            foreach (char invalid in Path.GetInvalidFileNameChars())
             {
-                if (sfd.ShowDialog() == DialogResult.OK)
+                rawName = rawName.Replace(invalid, '_');
+            }
+
+            using (var sfd = new SaveFileDialog { Filter = "JSON Files (*.json)|*.json", FileName = string.Format("{0}_schema.json", rawName) })
+            {
+                if (sfd.ShowDialog(this) == DialogResult.OK)
                 {
                     string json = SchemaJsonParser.Serialize(_currentPlan);
                     File.WriteAllText(sfd.FileName, json);
-                    MessageBox.Show("Schema exported successfully!", "Export", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    MessageBox.Show(this, "Schema exported successfully!", "Export", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 }
             }
         }
@@ -3856,7 +3982,7 @@ namespace DataverseAI.TextToSolution
                                 {
                                     UniqueName = !string.IsNullOrWhiteSpace(pkg.SolutionUniqueName) ? pkg.SolutionUniqueName : "ImportedSolution",
                                     DisplayName = !string.IsNullOrWhiteSpace(pkg.SolutionDisplayName) ? pkg.SolutionDisplayName : "Imported Solution",
-                                    PublisherPrefix = !string.IsNullOrWhiteSpace(pkg.PublisherPrefix) ? pkg.PublisherPrefix : "dxc",
+                                    PublisherPrefix = !string.IsNullOrWhiteSpace(pkg.PublisherPrefix) ? pkg.PublisherPrefix : "ai",
                                     Version = "1.0.0.0"
                                 },
                                 Tables = new List<TablePlan>()

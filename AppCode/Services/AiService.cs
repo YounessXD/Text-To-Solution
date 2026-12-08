@@ -23,6 +23,8 @@ namespace DataverseAI.TextToSolution.AppCode.Services
 
         public async Task<SolutionPlan> GenerateSolutionAsync(string userPrompt, PluginSettings settings)
         {
+            if (settings == null) throw new ArgumentNullException("settings");
+            if (string.IsNullOrWhiteSpace(userPrompt)) throw new ArgumentException("Prompt cannot be empty.", "userPrompt");
             if (string.Equals(settings.AiProvider, "Claude", StringComparison.OrdinalIgnoreCase))
             {
                 return await GenerateWithClaudeAsync(userPrompt, settings);
@@ -38,6 +40,8 @@ namespace DataverseAI.TextToSolution.AppCode.Services
             PluginSettings settings, 
             Action<string, int, int> progressCallback = null)
         {
+            if (settings == null) throw new ArgumentNullException("settings");
+            if (string.IsNullOrWhiteSpace(userPrompt)) throw new ArgumentException("Prompt cannot be empty.", "userPrompt");
             if (string.Equals(settings.AiProvider, "Claude", StringComparison.OrdinalIgnoreCase))
             {
                 if (string.IsNullOrWhiteSpace(settings.ClaudeApiKey))
@@ -64,7 +68,7 @@ namespace DataverseAI.TextToSolution.AppCode.Services
             }
             else
             {
-                ceoRaw = await CallGeminiRawAsync(ceoPrompt + "\n\nENTERPRISE SPECIFICATION REQUIREMENTS:\n" + userPrompt, settings);
+                ceoRaw = await CallGeminiRawAsync(ceoPrompt + "\n\nENTERPRISE SPECIFICATION REQUIREMENTS:\n" + userPrompt, settings, 0.2, null, true);
             }
 
             SolutionManifest manifest = null;
@@ -125,7 +129,7 @@ namespace DataverseAI.TextToSolution.AppCode.Services
                         }
                         else
                         {
-                            workerRaw = await CallGeminiRawAsync(workerPrompt, settings);
+                            workerRaw = await CallGeminiRawAsync(workerPrompt, settings, 0.2, null, true);
                         }
 
                         table = SchemaJsonParser.ParseTable(workerRaw);
@@ -250,7 +254,7 @@ namespace DataverseAI.TextToSolution.AppCode.Services
                             }
                             else
                             {
-                                scriptRaw = await CallGeminiRawAsync(scriptPrompt, settings);
+                                scriptRaw = await CallGeminiRawAsync(scriptPrompt, settings, 0.2, null, true);
                             }
 
                             var scriptPlan = SchemaJsonParser.ParseClientScript(scriptRaw);
@@ -400,6 +404,7 @@ window.{1}_onLoad = {1}_onLoad;
 
         public async Task<string> TestConnectionAsync(PluginSettings settings)
         {
+            if (settings == null) throw new ArgumentNullException("settings");
             if (string.Equals(settings.AiProvider, "Claude", StringComparison.OrdinalIgnoreCase))
             {
                 if (string.IsNullOrWhiteSpace(settings.ClaudeApiKey))
@@ -524,36 +529,32 @@ window.{1}_onLoad = {1}_onLoad;
             string systemPrompt = PromptTemplates.GetSystemPrompt(settings.DefaultPublisherPrefix);
             string fullPrompt = systemPrompt + "\n\nUSER REQUIREMENT:\n" + userPrompt;
 
-            string rawResponse = await CallGeminiRawAsync(fullPrompt, settings);
+            string rawResponse = await CallGeminiRawAsync(fullPrompt, settings, 0.2, null, true);
             return SchemaJsonParser.Parse(rawResponse);
         }
 
-        private async Task<string> CallGeminiRawAsync(string prompt, PluginSettings settings, double temperature = 0.2, string thinkingLevel = null)
+        private async Task<string> CallGeminiRawAsync(string prompt, PluginSettings settings, double temperature = 0.2, string thinkingLevel = null, bool expectJson = false)
         {
             string model = string.IsNullOrWhiteSpace(settings.GeminiModel) ? "gemini-3.5-flash-lite" : settings.GeminiModel.Trim();
-            string url = string.Format("https://generativelanguage.googleapis.com/v1beta/models/{0}:generateContent?key={1}", model, settings.GeminiApiKey.Trim());
+            string url = string.Format("https://generativelanguage.googleapis.com/v1beta/models/{0}:generateContent?key={1}", model, (settings.GeminiApiKey ?? string.Empty).Trim());
 
             string effectiveThinking = thinkingLevel ?? settings.GeminiThinkingLevel ?? "HIGH";
+            bool useThinking = !string.IsNullOrWhiteSpace(effectiveThinking) && !string.Equals(effectiveThinking, "OFF", StringComparison.OrdinalIgnoreCase);
 
-            object generationConfigObj;
-            if (!string.IsNullOrWhiteSpace(effectiveThinking) && !string.Equals(effectiveThinking, "OFF", StringComparison.OrdinalIgnoreCase))
+            var generationConfigDict = new Dictionary<string, object>
             {
-                generationConfigObj = new
-                {
-                    temperature = temperature,
-                    maxOutputTokens = 8192,
-                    thinkingConfig = new
-                    {
-                        thinkingLevel = effectiveThinking.ToUpperInvariant()
-                    }
-                };
+                { "temperature", temperature },
+                { "maxOutputTokens", 16384 }
+            };
+            if (expectJson)
+            {
+                generationConfigDict["responseMimeType"] = "application/json";
             }
-            else
+            if (useThinking)
             {
-                generationConfigObj = new
+                generationConfigDict["thinkingConfig"] = new
                 {
-                    temperature = temperature,
-                    maxOutputTokens = 8192
+                    thinkingLevel = effectiveThinking.ToUpperInvariant()
                 };
             }
 
@@ -570,7 +571,7 @@ window.{1}_onLoad = {1}_onLoad;
                         }
                     }
                 },
-                generationConfig = generationConfigObj
+                generationConfig = generationConfigDict
             };
 
             string jsonPayload = JsonConvert.SerializeObject(payload);
@@ -583,10 +584,11 @@ window.{1}_onLoad = {1}_onLoad;
                     var response = await HttpClient.PostAsync(url, content);
                     string responseText = await response.Content.ReadAsStringAsync();
 
-                    if ((int)response.StatusCode == 429 && attempt < maxAttempts)
+                    int code = (int)response.StatusCode;
+                    bool isTransient = (code == 429 || code == 500 || code == 502 || code == 503 || code == 504);
+                    if (isTransient && attempt < maxAttempts)
                     {
-                        // Backoff for rate limit (429 Too Many Requests)
-                        await Task.Delay(4000 * attempt);
+                        await Task.Delay(3000 * attempt);
                         continue;
                     }
 
@@ -596,6 +598,31 @@ window.{1}_onLoad = {1}_onLoad;
                     }
 
                     JObject result = JObject.Parse(responseText);
+                    var parts = result.SelectToken("candidates[0].content.parts") as JArray;
+                    if (parts != null && parts.Count > 0)
+                    {
+                        var sb = new StringBuilder();
+                        foreach (var p in parts)
+                        {
+                            bool isThought = p["thought"] != null && p["thought"].Type == JTokenType.Boolean && p["thought"].Value<bool>();
+                            if (isThought) continue;
+                            string t = (string)p["text"];
+                            if (!string.IsNullOrEmpty(t)) sb.Append(t);
+                        }
+                        if (sb.Length == 0)
+                        {
+                            foreach (var p in parts)
+                            {
+                                string t = (string)p["text"];
+                                if (!string.IsNullOrEmpty(t)) sb.Append(t);
+                            }
+                        }
+                        if (sb.Length > 0)
+                        {
+                            return sb.ToString();
+                        }
+                    }
+
                     var textPart = result.SelectToken("candidates[0].content.parts[0].text");
                     if (textPart == null)
                     {
@@ -668,29 +695,58 @@ window.{1}_onLoad = {1}_onLoad;
             }
 
             string jsonPayload = JsonConvert.SerializeObject(payload);
-            using (var request = new HttpRequestMessage(HttpMethod.Post, url))
+            int maxAttempts = 3;
+            for (int attempt = 1; attempt <= maxAttempts; attempt++)
             {
-                request.Headers.Add("x-api-key", settings.ClaudeApiKey.Trim());
-                request.Headers.Add("anthropic-version", "2023-06-01");
-                request.Content = new StringContent(jsonPayload, Encoding.UTF8, "application/json");
-
-                var response = await HttpClient.SendAsync(request);
-                string responseText = await response.Content.ReadAsStringAsync();
-
-                if (!response.IsSuccessStatusCode)
+                using (var request = new HttpRequestMessage(HttpMethod.Post, url))
                 {
-                    throw new HttpRequestException(string.Format("Claude API error ({0}): {1}", response.StatusCode, responseText));
-                }
+                    request.Headers.Add("x-api-key", (settings.ClaudeApiKey ?? string.Empty).Trim());
+                    request.Headers.Add("anthropic-version", "2023-06-01");
+                    request.Content = new StringContent(jsonPayload, Encoding.UTF8, "application/json");
 
-                JObject result = JObject.Parse(responseText);
-                var contentPart = result.SelectToken("content[0].text");
-                if (contentPart == null)
-                {
-                    throw new InvalidOperationException("Claude returned an empty response or unexpected structure.");
-                }
+                    var response = await HttpClient.SendAsync(request);
+                    string responseText = await response.Content.ReadAsStringAsync();
 
-                return contentPart.ToString();
+                    int code = (int)response.StatusCode;
+                    bool isTransient = (code == 429 || code == 500 || code == 502 || code == 503 || code == 504 || code == 529);
+                    if (isTransient && attempt < maxAttempts)
+                    {
+                        await Task.Delay(3000 * attempt);
+                        continue;
+                    }
+
+                    if (!response.IsSuccessStatusCode)
+                    {
+                        throw new HttpRequestException(string.Format("Claude API error ({0}): {1}", response.StatusCode, responseText));
+                    }
+
+                    JObject result = JObject.Parse(responseText);
+                    var contentArr = result["content"] as JArray;
+                    if (contentArr != null && contentArr.Count > 0)
+                    {
+                        var sb = new StringBuilder();
+                        foreach (var item in contentArr)
+                        {
+                            if (string.Equals((string)item["type"], "text", StringComparison.OrdinalIgnoreCase))
+                            {
+                                string t = (string)item["text"];
+                                if (!string.IsNullOrEmpty(t)) sb.Append(t);
+                            }
+                        }
+                        if (sb.Length > 0) return sb.ToString();
+                    }
+
+                    var contentPart = result.SelectToken("content[0].text");
+                    if (contentPart == null)
+                    {
+                        throw new InvalidOperationException("Claude returned an empty response or unexpected structure.");
+                    }
+
+                    return contentPart.ToString();
+                }
             }
+
+            throw new InvalidOperationException("Failed to get response from Claude after retries.");
         }
 
         #endregion
@@ -705,6 +761,7 @@ window.{1}_onLoad = {1}_onLoad;
             Action<string> progressCallback = null)
         {
             if (currentPlan == null) throw new ArgumentNullException("currentPlan");
+            if (settings == null) throw new ArgumentNullException("settings");
             if (string.IsNullOrWhiteSpace(userModificationPrompt)) throw new ArgumentNullException("userModificationPrompt");
 
             if (string.Equals(settings.AiProvider, "Claude", StringComparison.OrdinalIgnoreCase))
@@ -793,8 +850,8 @@ window.{1}_onLoad = {1}_onLoad;
                     relNames.Contains(t.SchemaName)).Take(4).ToList();
             }
 
-            string prefix = !string.IsNullOrWhiteSpace(currentPlan.Solution.PublisherPrefix) 
-                ? currentPlan.Solution.PublisherPrefix.Trim() 
+            string prefix = (currentPlan.Solution != null && !string.IsNullOrWhiteSpace(currentPlan.Solution.PublisherPrefix))
+                ? currentPlan.Solution.PublisherPrefix.Trim()
                 : (string.IsNullOrWhiteSpace(settings.DefaultPublisherPrefix) ? "ai" : settings.DefaultPublisherPrefix.Trim());
 
             string prompt = PromptTemplates.GetSolutionAssistantPrompt(prefix, currentPlan, focusedTable, relatedTables, userModificationPrompt);
@@ -806,7 +863,7 @@ window.{1}_onLoad = {1}_onLoad;
             }
             else
             {
-                rawResponse = await CallGeminiRawAsync(prompt, settings, 0.0);
+                rawResponse = await CallGeminiRawAsync(prompt, settings, 0.0, null, true);
             }
 
             if (progressCallback != null)
@@ -831,6 +888,7 @@ window.{1}_onLoad = {1}_onLoad;
             IEnumerable<AssistantChatTurn> conversationHistory = null)
         {
             if (targetTable == null) throw new ArgumentNullException("targetTable");
+            if (settings == null) throw new ArgumentNullException("settings");
             if (string.IsNullOrWhiteSpace(userInstruction)) throw new ArgumentException("userInstruction cannot be empty", "userInstruction");
 
             if (string.Equals(settings.AiProvider, "Claude", StringComparison.OrdinalIgnoreCase))
@@ -891,7 +949,7 @@ window.{1}_onLoad = {1}_onLoad;
             }
             else
             {
-                rawResponse = await CallGeminiRawAsync(prompt, settings, 0.0);
+                rawResponse = await CallGeminiRawAsync(prompt, settings, 0.0, null, true);
             }
 
             if (string.IsNullOrWhiteSpace(rawResponse))

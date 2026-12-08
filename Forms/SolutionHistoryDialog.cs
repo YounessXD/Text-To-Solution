@@ -795,10 +795,18 @@ namespace DataverseAI.TextToSolution.Forms
                 ? (_currentPlan.Tables.FirstOrDefault(t => string.Equals(t.SchemaName, tableFilter, StringComparison.OrdinalIgnoreCase)) ?? _focusedTable ?? _currentPlan.Tables[0])
                 : (_focusedTable ?? _currentPlan.Tables[0]);
 
+            if (targetTable == null)
+            {
+                MessageBox.Show("No valid table available to checkpoint.", "No Table", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+
             try
             {
                 this.Cursor = Cursors.WaitCursor;
-                string pfx = _currentPlan.Solution != null ? _currentPlan.Solution.PublisherPrefix : "dxc";
+                string pfx = (_currentPlan.Solution != null && !string.IsNullOrWhiteSpace(_currentPlan.Solution.PublisherPrefix))
+                    ? _currentPlan.Solution.PublisherPrefix
+                    : "ai";
                 string solUnique = GetSolutionUniqueKey();
                 string solDisp = (_currentPlan.Solution != null && !string.IsNullOrWhiteSpace(_currentPlan.Solution.DisplayName))
                     ? _currentPlan.Solution.DisplayName : solUnique;
@@ -876,7 +884,12 @@ namespace DataverseAI.TextToSolution.Forms
             string safeTbl = string.IsNullOrWhiteSpace(commit.TargetTableLogicalName) || commit.TargetTableLogicalName == "*"
                 ? "FullSolution"
                 : commit.TargetTableLogicalName;
-            string defaultName = string.Format("{0}_{1}_{2}.dvsnap.json", safeSol, safeTbl, commit.CommitId);
+            foreach (char invalid in Path.GetInvalidFileNameChars())
+            {
+                safeSol = safeSol.Replace(invalid, '_');
+                safeTbl = safeTbl.Replace(invalid, '_');
+            }
+            string defaultName = string.Format("{0}_{1}_{2}.dvsnap.json", safeSol, safeTbl, commit.CommitId ?? "snap");
 
             using (var sfd = new SaveFileDialog
             {
@@ -890,7 +903,7 @@ namespace DataverseAI.TextToSolution.Forms
                 try
                 {
                     string pfx = (_currentPlan != null && _currentPlan.Solution != null && !string.IsNullOrWhiteSpace(_currentPlan.Solution.PublisherPrefix))
-                        ? _currentPlan.Solution.PublisherPrefix : "dxc";
+                        ? _currentPlan.Solution.PublisherPrefix : "ai";
 
                     var pkg = SolutionHistoryService.ExportCommitToFile(commit, true, sfd.FileName, pfx);
                     _lblStatus.Text = string.Format("✅ Exported version [{0}] to {1}", commit.CommitId, Path.GetFileName(sfd.FileName));
@@ -933,7 +946,7 @@ namespace DataverseAI.TextToSolution.Forms
                     string solDisp = (_currentPlan != null && _currentPlan.Solution != null && !string.IsNullOrWhiteSpace(_currentPlan.Solution.DisplayName))
                         ? _currentPlan.Solution.DisplayName : solUnique;
                     string pfx = (_currentPlan != null && _currentPlan.Solution != null && !string.IsNullOrWhiteSpace(_currentPlan.Solution.PublisherPrefix))
-                        ? _currentPlan.Solution.PublisherPrefix : "dxc";
+                        ? _currentPlan.Solution.PublisherPrefix : "ai";
 
                     var imported = SolutionHistoryService.ImportVersionFromFile(
                         ofd.FileName,
@@ -1045,9 +1058,12 @@ namespace DataverseAI.TextToSolution.Forms
                 this.Cursor = Cursors.Default;
                 if (_lvCommits.SelectedItems.Count > 0)
                 {
-                    _btnDeployVersion.Enabled = true;
-                    _btnUndoChange.Enabled = true;
-                    _btnExportVersion.Enabled = true;
+                    var selCommit = _lvCommits.SelectedItems[0].Tag as SolutionHistoryCommit;
+                    bool selHasAfter = selCommit != null && (selCommit.AfterState != null || (selCommit.AfterAllTables != null && selCommit.AfterAllTables.Count > 0));
+                    bool selHasBefore = selCommit != null && (selCommit.BeforeState != null || (selCommit.BeforeAllTables != null && selCommit.BeforeAllTables.Count > 0));
+                    _btnDeployVersion.Enabled = selHasAfter;
+                    _btnUndoChange.Enabled = selHasBefore;
+                    _btnExportVersion.Enabled = selHasAfter || selHasBefore;
                 }
             }
         }

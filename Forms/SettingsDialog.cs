@@ -235,6 +235,8 @@ namespace DataverseAI.TextToSolution.Forms
             pnlButtons.Controls.AddRange(new Control[] { _btnCancel, _btnSave, _btnTest });
             mainPanel.Controls.Add(pnlButtons);
 
+            this.AcceptButton = _btnSave;
+            this.CancelButton = _btnCancel;
             this.Controls.Add(mainPanel);
         }
 
@@ -274,6 +276,7 @@ namespace DataverseAI.TextToSolution.Forms
             {
                 var aiService = new AiService();
                 var models = await aiService.FetchAvailableGeminiModelsAsync(key);
+                if (this.IsDisposed || !this.IsHandleCreated) return;
                 if (models != null && models.Count > 0)
                 {
                     string currentSelection = _cboGeminiModel.Text.Trim();
@@ -301,12 +304,16 @@ namespace DataverseAI.TextToSolution.Forms
             }
             catch (Exception ex)
             {
-                MessageBox.Show(this, "Could not fetch Gemini models:\n\n" + ex.Message, "Fetch Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                if (!this.IsDisposed && this.IsHandleCreated)
+                    MessageBox.Show(this, "Could not fetch Gemini models:\n\n" + ex.Message, "Fetch Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
             finally
             {
-                _btnFetchGeminiModels.Enabled = true;
-                _btnFetchGeminiModels.Text = "🔄 Fetch Models";
+                if (!this.IsDisposed && _btnFetchGeminiModels != null && !_btnFetchGeminiModels.IsDisposed)
+                {
+                    _btnFetchGeminiModels.Enabled = true;
+                    _btnFetchGeminiModels.Text = "🔄 Fetch Models";
+                }
             }
         }
 
@@ -326,6 +333,7 @@ namespace DataverseAI.TextToSolution.Forms
             {
                 var aiService = new AiService();
                 var models = await aiService.FetchAvailableClaudeModelsAsync(key);
+                if (this.IsDisposed || !this.IsHandleCreated) return;
                 if (models != null && models.Count > 0)
                 {
                     string currentSelection = _cboClaudeModel.Text.Trim();
@@ -353,12 +361,16 @@ namespace DataverseAI.TextToSolution.Forms
             }
             catch (Exception ex)
             {
-                MessageBox.Show(this, "Could not fetch Claude models:\n\n" + ex.Message, "Fetch Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                if (!this.IsDisposed && this.IsHandleCreated)
+                    MessageBox.Show(this, "Could not fetch Claude models:\n\n" + ex.Message, "Fetch Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
             finally
             {
-                _btnFetchClaudeModels.Enabled = true;
-                _btnFetchClaudeModels.Text = "🔄 Fetch Models";
+                if (!this.IsDisposed && _btnFetchClaudeModels != null && !_btnFetchClaudeModels.IsDisposed)
+                {
+                    _btnFetchClaudeModels.Enabled = true;
+                    _btnFetchClaudeModels.Text = "🔄 Fetch Models";
+                }
             }
         }
 
@@ -381,19 +393,26 @@ namespace DataverseAI.TextToSolution.Forms
             {
                 var aiService = new AiService();
                 string result = await aiService.TestConnectionAsync(tempSettings);
+                if (this.IsDisposed || !this.IsHandleCreated) return;
                 string activeModel = (tempSettings.AiProvider == "Gemini" ? tempSettings.GeminiModel : tempSettings.ClaudeModel);
                 string msg = string.Format("AI Connection Succeeded!\n\nProvider: {0}\nModel: {1}\nResponse: {2}", tempSettings.AiProvider, activeModel, result);
                 MessageBox.Show(this, msg, "Connection Successful", MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
             catch (Exception ex)
             {
-                string errMsg = string.Format("Failed to connect to {0}:\n\n{1}", tempSettings.AiProvider, ex.Message);
-                MessageBox.Show(this, errMsg, "Connection Failed", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                if (!this.IsDisposed && this.IsHandleCreated)
+                {
+                    string errMsg = string.Format("Failed to connect to {0}:\n\n{1}", tempSettings.AiProvider, ex.Message);
+                    MessageBox.Show(this, errMsg, "Connection Failed", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                }
             }
             finally
             {
-                _btnTest.Enabled = true;
-                _btnTest.Text = "Test AI Connection";
+                if (!this.IsDisposed && _btnTest != null && !_btnTest.IsDisposed)
+                {
+                    _btnTest.Enabled = true;
+                    _btnTest.Text = "Test AI Connection";
+                }
             }
         }
 

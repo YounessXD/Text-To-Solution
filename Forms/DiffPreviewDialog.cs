@@ -44,8 +44,9 @@ namespace DataverseAI.TextToSolution.Forms
 
             var lblTitle = new Label
             {
-                Text = string.Format("Target Table: {0} — {1} Planned Change(s)", 
-                    _changeSet.TableLogicalName, _changeSet.Count),
+                Text = string.Format("Target Table: {0} — {1} Planned Change(s)",
+                    string.IsNullOrWhiteSpace(_changeSet.TableLogicalName) ? "(Unknown Table)" : _changeSet.TableLogicalName,
+                    _changeSet.Count),
                 Font = new Font("Segoe UI", 11F, FontStyle.Bold),
                 ForeColor = Color.FromArgb(0, 90, 158),
                 Dock = DockStyle.Top,
@@ -180,6 +181,7 @@ namespace DataverseAI.TextToSolution.Forms
 
             foreach (var chg in _changeSet.Changes)
             {
+                if (chg == null) continue;
                 string scopeStr = chg.Scope == ModificationScope.BusinessRules ? "Business Rule" : chg.Scope.ToString();
                 string actionStr = chg.Type.ToString();
                 string target = chg.TargetElement ?? "-";
