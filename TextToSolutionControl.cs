@@ -45,6 +45,7 @@ namespace DataverseAI.TextToSolution
         private PluginSettings _settings = new PluginSettings();
         private bool _settingsLoadedFromStore = false;
         private bool _welcomeShown = false;
+        private bool _isRenderingPlan = false;
         private SolutionPlan _currentPlan;
         private readonly AiService _aiService;
 
@@ -76,6 +77,9 @@ namespace DataverseAI.TextToSolution
         private Label _lblExplorerSolution;
 
         // New Solution (AI Builder) View
+        private TextBox _txtNewSolName;
+        private TextBox _txtNewSolPrefix;
+        private TextBox _txtNewSolVersion;
         private RichTextBox _rtbChat;
         private TextBox _txtPrompt;
         private Button _btnSend;
@@ -88,6 +92,12 @@ namespace DataverseAI.TextToSolution
         private Timer _generationTimer;
         private int _secondsElapsed;
         private bool _isGenerating;
+
+        // Workspace Active Solution Banner
+        private Label _lblWorkspaceSolTitle;
+        private Label _lblWorkspaceSolMeta;
+        private Button _btnWorkspaceDeploy;
+        private Button _btnWorkspaceConfig;
 
         // Solution Config & Schema Explorer Controls
         private TextBox _txtSolDisplayName;
@@ -185,13 +195,17 @@ namespace DataverseAI.TextToSolution
 
             if (_settings == null) _settings = new PluginSettings();
             if (string.IsNullOrWhiteSpace(_settings.AiProvider)) _settings.AiProvider = "Gemini";
+            if (_txtNewSolPrefix != null && string.IsNullOrWhiteSpace(_txtNewSolPrefix.Text))
+            {
+                _txtNewSolPrefix.Text = string.IsNullOrWhiteSpace(_settings.DefaultPublisherPrefix) ? "ai" : _settings.DefaultPublisherPrefix.Trim().ToLowerInvariant();
+            }
         }
 
         private void EnsureWelcomeInitialized()
         {
             if (_welcomeShown) return;
             _welcomeShown = true;
-            AppendChatMessage("System", "Welcome to Text-to-Solution AI!\nDescribe the tables, fields, and relationships you need, or select a template on the left. You can also load an existing unmanaged solution from Dataverse using the dropdown above to reverse-engineer and modify it with the AI Assistant!");
+            AppendChatMessage("System", "Welcome to Text-to-Solution AI!\nSet your target Solution Name and Publisher Prefix above (optional), describe the tables, fields, and relationships you need below, and click Generate. You can also load an existing unmanaged solution from Dataverse using the dropdown at the top.");
             UpdateConnectionStatus();
         }
 
@@ -609,44 +623,97 @@ namespace DataverseAI.TextToSolution
             Panel cardBody;
             var card = CreateCard("✨ AI Solution Architect — Build a New Solution from Scratch", null, out cardBody);
 
-            // Clean horizontal starter templates strip (reclaims 220px vs old left sidebar!)
-            var pnlTemplates = new Panel
+            // Clean, professional Target Solution Identity bar (visible before generating!)
+            var pnlTargetSol = new Panel
             {
                 Dock = DockStyle.Top,
-                Height = 40,
+                Height = 46,
                 BackColor = Color.FromArgb(248, 250, 252),
-                Padding = new Padding(10, 6, 10, 6)
+                Padding = new Padding(12, 8, 12, 8)
             };
-            pnlTemplates.Paint += (s, e) =>
+            pnlTargetSol.Paint += (s, e) =>
             {
                 using (var pen = new Pen(ColCardBorder))
-                    e.Graphics.DrawLine(pen, 0, pnlTemplates.Height - 1, pnlTemplates.Width, pnlTemplates.Height - 1);
+                    e.Graphics.DrawLine(pen, 0, pnlTargetSol.Height - 1, pnlTargetSol.Width, pnlTargetSol.Height - 1);
             };
 
-            var flowTemplates = new FlowLayoutPanel
+            var flowTargetSol = new FlowLayoutPanel
             {
                 Dock = DockStyle.Fill,
                 FlowDirection = FlowDirection.LeftToRight,
                 WrapContents = false,
                 AutoScroll = false
             };
-            flowTemplates.Controls.Add(new Label
+
+            flowTargetSol.Controls.Add(new Label
             {
-                Text = "Templates:",
+                Text = "Solution Name:",
                 AutoSize = true,
                 Font = new Font("Segoe UI", 8.5F, FontStyle.Bold),
-                ForeColor = ColMuted,
-                Margin = new Padding(0, 5, 8, 0)
+                ForeColor = Color.FromArgb(30, 41, 59),
+                Margin = new Padding(0, 5, 6, 0)
             });
-            flowTemplates.Controls.AddRange(new Control[]
+
+            _txtNewSolName = new TextBox
             {
-                CreateTemplateButton("Fleet & Vehicles", "Create a Fleet Management solution. Include a Vehicle table (License Plate, Model, Year, VIN, Status: Active/Maintenance/Retired) and a Maintenance Record table (Service Date, Cost, Description, Service Type: Oil/Tires/Inspection/Repair) linked to the Vehicle."),
-                CreateTemplateButton("Gym Memberships", "Create a Gym Management solution with a Member table (Full Name, Email, Phone, Join Date, Membership Type: Bronze/Silver/Gold, Is Active) and a Workout Session table (Date, Duration in Minutes, Calories Burned, Notes) linked to Member."),
-                CreateTemplateButton("Event Registration", "Create an Event Management solution with an Event table (Event Name, Start Date, End Date, Max Capacity, Ticket Price, Location) and Attendee table (Full Name, Email, Organization, Ticket Type: VIP/General/Student) linked to the Event."),
-                CreateTemplateButton("HR Onboarding", "Create an Employee Onboarding solution. Include Candidate table (Full Name, Personal Email, Position, Start Date, Department) and Onboarding Task table (Task Name, Due Date, Completed, Assigned To) linked to Candidate."),
-                CreateTemplateButton("Asset Inventory", "Create an IT Asset Inventory system with Hardware Asset table (Asset Tag, Serial Number, Category: Laptop/Monitor/Server, Purchase Date, Purchase Price) and Assignment table (Assigned Date, Returned Date, Condition) linked to Asset.")
+                Width = 220,
+                Font = new Font("Segoe UI", 9F),
+                Margin = new Padding(0, 2, 16, 0),
+                Text = ""
+            };
+            var ttTarget = new ToolTip();
+            ttTarget.SetToolTip(_txtNewSolName, "Optional Display Name for your new solution (leave blank to let AI name it; you can also edit it before deploying).");
+            flowTargetSol.Controls.Add(_txtNewSolName);
+
+            flowTargetSol.Controls.Add(new Label
+            {
+                Text = "Publisher Prefix:",
+                AutoSize = true,
+                Font = new Font("Segoe UI", 8.5F, FontStyle.Bold),
+                ForeColor = Color.FromArgb(30, 41, 59),
+                Margin = new Padding(0, 5, 6, 0)
             });
-            pnlTemplates.Controls.Add(flowTemplates);
+
+            _txtNewSolPrefix = new TextBox
+            {
+                Width = 82,
+                MaxLength = 8,
+                Font = new Font("Segoe UI", 9F, FontStyle.Bold),
+                ForeColor = ColPrimary,
+                Margin = new Padding(0, 2, 16, 0),
+                Text = (_settings != null && !string.IsNullOrWhiteSpace(_settings.DefaultPublisherPrefix)) ? _settings.DefaultPublisherPrefix.Trim().ToLowerInvariant() : "ai"
+            };
+            ttTarget.SetToolTip(_txtNewSolPrefix, "Custom publisher prefix (2-8 lowercase letters, e.g. ai, acme, corp). Used for all generated custom tables and columns.");
+            flowTargetSol.Controls.Add(_txtNewSolPrefix);
+
+            flowTargetSol.Controls.Add(new Label
+            {
+                Text = "Version:",
+                AutoSize = true,
+                Font = new Font("Segoe UI", 8.5F, FontStyle.Bold),
+                ForeColor = Color.FromArgb(30, 41, 59),
+                Margin = new Padding(0, 5, 6, 0)
+            });
+
+            _txtNewSolVersion = new TextBox
+            {
+                Width = 78,
+                Font = new Font("Segoe UI", 9F),
+                Margin = new Padding(0, 2, 12, 0),
+                Text = "1.0.0.0"
+            };
+            flowTargetSol.Controls.Add(_txtNewSolVersion);
+
+            flowTargetSol.Controls.Add(new Label
+            {
+                Text = "(Leave Solution Name blank to auto-name • editable before deploy)",
+                AutoSize = true,
+                Font = new Font("Segoe UI", 8F, FontStyle.Italic),
+                ForeColor = ColMuted,
+                Margin = new Padding(4, 6, 0, 0)
+            });
+
+            pnlTargetSol.Controls.Add(flowTargetSol);
 
             _rtbChat = new RichTextBox
             {
@@ -735,7 +802,7 @@ namespace DataverseAI.TextToSolution
             var pnlInputActions = new Panel { Dock = DockStyle.Bottom, Height = 40, Padding = new Padding(0, 8, 0, 0) };
             _lblChatStatus = new Label
             {
-                Text = "Ready. Describe requirements or pick a template above (Ctrl+Enter to run).",
+                Text = "Ready. Describe your solution requirements (Ctrl+Enter to generate).",
                 ForeColor = ColMuted,
                 AutoSize = true,
                 Dock = DockStyle.Left,
@@ -777,7 +844,7 @@ namespace DataverseAI.TextToSolution
             cardBody.Controls.Add(pnlChatPad);
             cardBody.Controls.Add(_pnlGenerating);
             cardBody.Controls.Add(pnlInput);
-            cardBody.Controls.Add(pnlTemplates);
+            cardBody.Controls.Add(pnlTargetSol);
 
             _pnlViewChat.Controls.Add(card);
 
@@ -785,34 +852,103 @@ namespace DataverseAI.TextToSolution
             _generationTimer.Tick += GenerationTimer_Tick;
         }
 
-        private Button CreateTemplateButton(string title, string prompt)
-        {
-            var btn = new Button
-            {
-                Text = title,
-                AutoSize = true,
-                Height = 25,
-                Margin = new Padding(0, 0, 6, 0),
-                Padding = new Padding(6, 0, 6, 0),
-                BackColor = Color.White,
-                ForeColor = Color.FromArgb(51, 65, 85),
-                Font = new Font("Segoe UI", 8.25F, FontStyle.Regular),
-                FlatStyle = FlatStyle.Flat,
-                Cursor = Cursors.Hand
-            };
-            btn.FlatAppearance.BorderColor = ColCardBorder;
-            btn.FlatAppearance.MouseOverBackColor = Color.FromArgb(235, 243, 252);
-            btn.Click += (s, e) =>
-            {
-                _txtPrompt.Text = prompt;
-                _txtPrompt.Focus();
-            };
-            return btn;
-        }
-
         private void SetupSchemaTab()
         {
             _pnlViewWorkspace.Padding = new Padding(12);
+
+            // =====================================================================
+            // TOP WORKSPACE BANNER: ACTIVE SOLUTION IDENTITY + REVIEW & DEPLOY CTA
+            // =====================================================================
+            var pnlWorkspaceBannerWrap = new Panel
+            {
+                Dock = DockStyle.Top,
+                Height = 60,
+                Padding = new Padding(0, 0, 0, 10),
+                BackColor = ColCanvasBg
+            };
+            var pnlWorkspaceBanner = new Panel
+            {
+                Dock = DockStyle.Fill,
+                BackColor = Color.White,
+                Padding = new Padding(14, 7, 12, 7)
+            };
+            pnlWorkspaceBanner.Paint += (s, e) =>
+            {
+                using (var pen = new Pen(ColCardBorder))
+                    e.Graphics.DrawRectangle(pen, 0, 0, pnlWorkspaceBanner.Width - 1, pnlWorkspaceBanner.Height - 1);
+            };
+
+            var pnlBannerLeft = new Panel { Dock = DockStyle.Fill, BackColor = Color.White };
+            _lblWorkspaceSolTitle = new Label
+            {
+                Text = "No active solution",
+                UseMnemonic = false,
+                Dock = DockStyle.Top,
+                Height = 20,
+                Font = new Font("Segoe UI", 9.75F, FontStyle.Bold),
+                ForeColor = Color.FromArgb(15, 23, 42)
+            };
+            _lblWorkspaceSolMeta = new Label
+            {
+                Text = "Generate a new solution in 'New Solution' or load an unmanaged solution from the top bar.",
+                UseMnemonic = false,
+                Dock = DockStyle.Bottom,
+                Height = 16,
+                Font = new Font("Segoe UI", 8.25F, FontStyle.Regular),
+                ForeColor = ColMuted
+            };
+            pnlBannerLeft.Controls.Add(_lblWorkspaceSolMeta);
+            pnlBannerLeft.Controls.Add(_lblWorkspaceSolTitle);
+
+            var pnlBannerActions = new FlowLayoutPanel
+            {
+                Dock = DockStyle.Right,
+                AutoSize = true,
+                FlowDirection = FlowDirection.RightToLeft,
+                WrapContents = false,
+                Padding = new Padding(8, 2, 0, 0),
+                BackColor = Color.White
+            };
+
+            _btnWorkspaceDeploy = new Button
+            {
+                Text = "🚀 Review & Deploy...",
+                UseMnemonic = false,
+                Width = 172,
+                Height = 32,
+                BackColor = ColSuccess,
+                ForeColor = Color.White,
+                FlatStyle = FlatStyle.Flat,
+                Font = new Font("Segoe UI", 9F, FontStyle.Bold),
+                Cursor = Cursors.Hand,
+                Enabled = false,
+                Margin = new Padding(0)
+            };
+            _btnWorkspaceDeploy.FlatAppearance.BorderSize = 0;
+            _btnWorkspaceDeploy.Click += (s, e) => RequestDeployment();
+
+            _btnWorkspaceConfig = new Button
+            {
+                Text = "⚙️ Solution Config",
+                UseMnemonic = false,
+                Width = 132,
+                Height = 32,
+                BackColor = Color.White,
+                ForeColor = Color.FromArgb(30, 41, 59),
+                FlatStyle = FlatStyle.Flat,
+                Font = new Font("Segoe UI", 8.5F, FontStyle.Bold),
+                Cursor = Cursors.Hand,
+                Margin = new Padding(0, 0, 8, 0)
+            };
+            _btnWorkspaceConfig.FlatAppearance.BorderColor = Color.FromArgb(203, 213, 225);
+            _btnWorkspaceConfig.Click += (s, e) => SwitchMainView("settings");
+
+            pnlBannerActions.Controls.Add(_btnWorkspaceDeploy);
+            pnlBannerActions.Controls.Add(_btnWorkspaceConfig);
+
+            pnlWorkspaceBanner.Controls.Add(pnlBannerLeft);
+            pnlWorkspaceBanner.Controls.Add(pnlBannerActions);
+            pnlWorkspaceBannerWrap.Controls.Add(pnlWorkspaceBanner);
 
             var split = new SplitContainer
             {
@@ -1007,6 +1143,7 @@ namespace DataverseAI.TextToSolution
             };
 
             _pnlViewWorkspace.Controls.Add(split);
+            _pnlViewWorkspace.Controls.Add(pnlWorkspaceBannerWrap);
         }
 
         private void SetupSolutionConfigView()
@@ -1046,14 +1183,22 @@ namespace DataverseAI.TextToSolution
             _txtSolUniqueName = new TextBox { Dock = DockStyle.Fill, Margin = new Padding(0, 2, 0, 8) };
             _txtSolPrefix = new TextBox { Dock = DockStyle.Fill, Margin = new Padding(0, 2, 16, 2) };
             _txtSolVersion = new TextBox { Dock = DockStyle.Fill, Margin = new Padding(0, 2, 0, 2) };
-            _txtSolVersion.TextChanged += (s, e) =>
+            EventHandler syncMetaChanged = (s, e) =>
             {
+                if (_isRenderingPlan) return;
                 if (_currentPlan != null && _currentPlan.Solution != null)
                 {
+                    _currentPlan.Solution.DisplayName = _txtSolDisplayName.Text.Trim();
+                    _currentPlan.Solution.UniqueName = _txtSolUniqueName.Text.Trim();
+                    _currentPlan.Solution.PublisherPrefix = _txtSolPrefix.Text.Trim();
                     _currentPlan.Solution.Version = _txtSolVersion.Text.Trim();
                 }
                 UpdateConnectionStatus();
             };
+            _txtSolDisplayName.TextChanged += syncMetaChanged;
+            _txtSolUniqueName.TextChanged += syncMetaChanged;
+            _txtSolPrefix.TextChanged += syncMetaChanged;
+            _txtSolVersion.TextChanged += syncMetaChanged;
 
             gridMeta.Controls.Add(new Label { Text = "Display Name", AutoSize = true, Font = new Font("Segoe UI", 8.25F, FontStyle.Bold), ForeColor = ColMuted }, 0, 0);
             gridMeta.Controls.Add(new Label { Text = "Unique Name", AutoSize = true, Font = new Font("Segoe UI", 8.25F, FontStyle.Bold), ForeColor = ColMuted }, 1, 0);
@@ -1081,7 +1226,7 @@ namespace DataverseAI.TextToSolution
                 BackColor = Color.White
             };
 
-            _chkArrangeForm = new CheckBox { Text = "✨ Enterprise Forms — Arrange Main Form tabs, 2/3-column sections & subgrids", Checked = true, AutoSize = true, Margin = new Padding(0, 2, 0, 8), Font = new Font("Segoe UI", 9F, FontStyle.Regular), ForeColor = Color.FromArgb(30, 41, 59) };
+            _chkArrangeForm = new CheckBox { Text = "✨ Enterprise Forms — Arrange Main Form tabs, 2/3-column sections & subgrids", UseMnemonic = false, Checked = true, AutoSize = true, Margin = new Padding(0, 2, 0, 8), Font = new Font("Segoe UI", 9F, FontStyle.Regular), ForeColor = Color.FromArgb(30, 41, 59) };
             _chkConfigureViews = new CheckBox { Text = "📊 Entity Views — Configure public view grid columns", Checked = true, AutoSize = true, Margin = new Padding(0, 2, 0, 8), Font = new Font("Segoe UI", 9F, FontStyle.Regular), ForeColor = Color.FromArgb(30, 41, 59) };
             _chkAddToSiteMap = new CheckBox { Text = "🗺️ App SiteMap Navigation — Inject dedicated navigation zone", Checked = true, AutoSize = true, Margin = new Padding(0, 2, 0, 8), Font = new Font("Segoe UI", 9F, FontStyle.Regular), ForeColor = Color.FromArgb(30, 41, 59) };
             _chkGenerateClientScript = new CheckBox { Text = "📜 Client Script Logic — Deploy JavaScript form web resources", Checked = true, AutoSize = true, Margin = new Padding(0, 2, 0, 4), Font = new Font("Segoe UI", 9F, FontStyle.Regular), ForeColor = Color.FromArgb(30, 41, 59) };
@@ -1106,6 +1251,7 @@ namespace DataverseAI.TextToSolution
             _btnDeployFromSchema = new Button
             {
                 Text = "🚀 Confirm & Deploy to Dataverse",
+                UseMnemonic = false,
                 Width = 260,
                 Height = 36,
                 BackColor = ColPrimary,
@@ -2895,17 +3041,41 @@ namespace DataverseAI.TextToSolution
 
                 if (_lblSidebarSolution != null)
                 {
-                    _lblSidebarSolution.Text = string.Format("{0}\nv{1} • {2} ({3} tables)", solUnique, solVersion, pfx, tblCount);
+                    _lblSidebarSolution.Text = string.Format("{0}\nv{1} • {2}_ ({3} tables)", solUnique, solVersion, pfx, tblCount);
                 }
                 if (_lblExplorerSolution != null)
                 {
                     _lblExplorerSolution.Text = string.Format("{0}  v{1}", solUnique, solVersion);
+                }
+                if (_lblWorkspaceSolTitle != null)
+                {
+                    string disp = !string.IsNullOrWhiteSpace(_currentPlan.Solution.DisplayName) ? _currentPlan.Solution.DisplayName : solUnique;
+                    _lblWorkspaceSolTitle.Text = string.Format("📦 {0} ({1})", disp, solUnique);
+                }
+                if (_lblWorkspaceSolMeta != null)
+                {
+                    int colCount = _currentPlan.Tables != null ? _currentPlan.Tables.Where(t => t != null && t.Attributes != null).Sum(t => t.Attributes.Count) : 0;
+                    string modeBadge = _isLiveSolutionLoaded ? "Live Unmanaged Solution" : "Draft — Not Yet Deployed";
+                    _lblWorkspaceSolMeta.Text = string.Format("{0}   •   Publisher Prefix: {1}_   •   v{2}   •   {3} table(s), {4} column(s)",
+                        modeBadge, pfx, solVersion, tblCount, colCount);
+                }
+                if (_btnWorkspaceDeploy != null)
+                {
+                    _btnWorkspaceDeploy.Enabled = true;
+                    _btnWorkspaceDeploy.Text = _isLiveSolutionLoaded ? "🚀 Review & Deploy Delta..." : "🚀 Review & Deploy...";
                 }
             }
             else
             {
                 if (_lblSidebarSolution != null) _lblSidebarSolution.Text = "None loaded";
                 if (_lblExplorerSolution != null) _lblExplorerSolution.Text = "";
+                if (_lblWorkspaceSolTitle != null) _lblWorkspaceSolTitle.Text = "No active solution";
+                if (_lblWorkspaceSolMeta != null) _lblWorkspaceSolMeta.Text = "Generate a new solution in 'New Solution' or load an unmanaged solution from the top bar.";
+                if (_btnWorkspaceDeploy != null)
+                {
+                    _btnWorkspaceDeploy.Enabled = false;
+                    _btnWorkspaceDeploy.Text = "🚀 Review & Deploy...";
+                }
             }
         }
 
@@ -3061,7 +3231,8 @@ namespace DataverseAI.TextToSolution
 
                         _tsbDeploy.Enabled = true;
                         _btnDeployFromSchema.Enabled = true;
-                        _btnDeployFromSchema.Text = "🚀 Deploy Delta Changes to Dataverse";
+                        if (_btnWorkspaceDeploy != null) _btnWorkspaceDeploy.Enabled = true;
+                        _btnDeployFromSchema.Text = "🚀 Review & Deploy Delta Changes";
                         _tsbDeploy.Text = "🚀 Deploy Delta";
 
                         AppendChatMessage("System", string.Format("✅ Successfully loaded live solution '{0}' ({1} tables, {2} client scripts) from Dataverse!\nSelect any table in the Solution Explorer and use the 💬 AI Assistant panel to request additions, layout changes, or script updates.",
@@ -3142,6 +3313,51 @@ namespace DataverseAI.TextToSolution
                 return;
             }
 
+            // Resolve target Solution Name, Publisher Prefix, and Version from the New Solution Target Bar
+            string desiredSolName = (_txtNewSolName != null && _txtNewSolName.Text != null) ? _txtNewSolName.Text.Trim() : string.Empty;
+            string desiredPrefix = DeploySolutionDialog.CleanPrefix(_txtNewSolPrefix != null ? _txtNewSolPrefix.Text : string.Empty);
+            if (string.IsNullOrWhiteSpace(desiredPrefix) || desiredPrefix.Length < 2 || !char.IsLetter(desiredPrefix[0]))
+            {
+                desiredPrefix = DeploySolutionDialog.CleanPrefix(_settings.DefaultPublisherPrefix);
+                if (string.IsNullOrWhiteSpace(desiredPrefix) || desiredPrefix.Length < 2) desiredPrefix = "ai";
+            }
+            if (_txtNewSolPrefix != null) _txtNewSolPrefix.Text = desiredPrefix;
+
+            string desiredVersion = (_txtNewSolVersion != null && !string.IsNullOrWhiteSpace(_txtNewSolVersion.Text))
+                ? _txtNewSolVersion.Text.Trim()
+                : "1.0.0.0";
+
+            var effectiveSettings = new PluginSettings
+            {
+                AiProvider = _settings.AiProvider,
+                GeminiApiKey = _settings.GeminiApiKey,
+                GeminiModel = _settings.GeminiModel,
+                GeminiThinkingLevel = _settings.GeminiThinkingLevel,
+                ClaudeApiKey = _settings.ClaudeApiKey,
+                ClaudeModel = _settings.ClaudeModel,
+                DefaultPublisherPrefix = desiredPrefix,
+                DefaultPublisherName = _settings.DefaultPublisherName
+            };
+
+            string effectivePrompt = prompt;
+            if (!string.IsNullOrWhiteSpace(desiredSolName))
+            {
+                effectivePrompt = string.Format(
+                    "TARGET SOLUTION METADATA:\n- Solution Display Name: {0}\n- Solution Unique Name: {1}\n- Publisher Prefix: {2}\n- Version: {3}\n\nREQUIREMENTS:\n{4}",
+                    desiredSolName,
+                    DeploySolutionDialog.SanitizeUniqueName(desiredSolName),
+                    desiredPrefix,
+                    desiredVersion,
+                    prompt);
+            }
+            else
+            {
+                effectivePrompt = string.Format(
+                    "TARGET PUBLISHER PREFIX: {0} (use '{0}_' for all custom tables and custom columns).\n\nREQUIREMENTS:\n{1}",
+                    desiredPrefix,
+                    prompt);
+            }
+
             // Set Generating State
             _isGenerating = true;
             _secondsElapsed = 0;
@@ -3157,7 +3373,7 @@ namespace DataverseAI.TextToSolution
             _btnSend.ForeColor = Color.White;
 
             _lblGeneratingTitle.Text = "🤖 AI Architect is Generating Solution Schema... (0s)";
-            _lblGeneratingDetail.Text = string.Format("Contacting {0} ({1}) • Designing tables, columns, 3-column forms, scripts & sitemap...", _settings.AiProvider, activeModel);
+            _lblGeneratingDetail.Text = string.Format("Contacting {0} ({1}) • Prefix '{2}_' • Designing tables, columns, forms & scripts...", _settings.AiProvider, activeModel, desiredPrefix);
             _pnlGenerating.Visible = true;
             _pnlGenerating.BringToFront();
 
@@ -3165,7 +3381,7 @@ namespace DataverseAI.TextToSolution
             _lblChatStatus.ForeColor = Color.FromArgb(202, 80, 16);
 
             AppendChatMessage("You", prompt);
-            AppendChatMessage("System", string.Format("⏳ Contacting {0} ({1})...\nAI is generating your complete Dataverse Solution with tables, typed columns, 3-column forms, scripts, and sitemap navigation.\nPlease wait a moment...", _settings.AiProvider, activeModel));
+            AppendChatMessage("System", string.Format("⏳ Contacting {0} ({1}) with publisher prefix '{2}_'...\nAI is generating your Dataverse Solution schema, typed columns, forms, scripts, and navigation.\nPlease wait a moment...", _settings.AiProvider, activeModel, desiredPrefix));
 
             // Force immediate repaint on UI thread
             _pnlGenerating.Refresh();
@@ -3181,7 +3397,7 @@ namespace DataverseAI.TextToSolution
                 SolutionPlan plan;
                 if (_chkEnterpriseMode != null && _chkEnterpriseMode.Checked)
                 {
-                    plan = await _aiService.GenerateEnterpriseSolutionAsync(prompt, _settings, (agentStatus, curr, tot) =>
+                    plan = await _aiService.GenerateEnterpriseSolutionAsync(effectivePrompt, effectiveSettings, (agentStatus, curr, tot) =>
                     {
                         if (this.IsDisposed) return;
                         _lblGeneratingTitle.Text = string.Format("🤖 [Enterprise Mode] {0}", agentStatus);
@@ -3195,7 +3411,7 @@ namespace DataverseAI.TextToSolution
                 }
                 else
                 {
-                    plan = await _aiService.GenerateSolutionAsync(prompt, _settings);
+                    plan = await _aiService.GenerateSolutionAsync(effectivePrompt, effectiveSettings);
                 }
 
                 if (plan == null)
@@ -3206,26 +3422,46 @@ namespace DataverseAI.TextToSolution
                 {
                     plan.Solution = new SolutionMetadataPlan
                     {
-                        DisplayName = "Generated Solution",
-                        UniqueName = "GeneratedSolution",
-                        PublisherPrefix = !string.IsNullOrWhiteSpace(_settings.DefaultPublisherPrefix) ? _settings.DefaultPublisherPrefix : "ai",
-                        Version = "1.0.0.0"
+                        DisplayName = !string.IsNullOrWhiteSpace(desiredSolName) ? desiredSolName : "Generated Solution",
+                        UniqueName = !string.IsNullOrWhiteSpace(desiredSolName) ? DeploySolutionDialog.SanitizeUniqueName(desiredSolName) : "GeneratedSolution",
+                        PublisherPrefix = desiredPrefix,
+                        Version = desiredVersion
                     };
+                }
+                else
+                {
+                    if (!string.IsNullOrWhiteSpace(desiredSolName))
+                    {
+                        plan.Solution.DisplayName = desiredSolName;
+                        plan.Solution.UniqueName = DeploySolutionDialog.SanitizeUniqueName(desiredSolName);
+                    }
+                    if (!string.IsNullOrWhiteSpace(desiredVersion))
+                    {
+                        plan.Solution.Version = desiredVersion;
+                    }
+                    string aiPrefix = DeploySolutionDialog.CleanPrefix(plan.Solution.PublisherPrefix);
+                    if (!string.Equals(aiPrefix, desiredPrefix, StringComparison.OrdinalIgnoreCase))
+                    {
+                        SchemaJsonParser.ReapplyPublisherPrefix(plan, aiPrefix, desiredPrefix);
+                    }
+                    plan.Solution.PublisherPrefix = desiredPrefix;
                 }
                 if (plan.Tables == null) plan.Tables = new List<TablePlan>();
 
+                _isLiveSolutionLoaded = false;
                 _currentPlan = plan;
 
                 string aiMessage = string.Format(
                     "Solution schema generated successfully!\n\n" +
                     "• Solution: {0} ({1})\n" +
-                    "• Tables ({2}): {3}\n" +
-                    "• Form Layout: 3 Columns with Sections (General, Details, Notes)\n" +
-                    "• Navigation: SiteMap Group auto-injection\n\n" +
-                    "{4}\n\n" +
-                    "👉 Switched to 'Workspace' so you can review and deploy.",
+                    "• Publisher Prefix: {2}_   |   Version: {3}\n" +
+                    "• Tables ({4}): {5}\n\n" +
+                    "{6}\n\n" +
+                    "👉 Switched to 'Workspace'. Review your tables and click 'Review & Deploy...' to confirm name, prefix, and publish.",
                     plan.Solution.DisplayName,
                     plan.Solution.UniqueName,
+                    plan.Solution.PublisherPrefix,
+                    plan.Solution.Version,
                     plan.Tables.Count,
                     string.Join(", ", plan.Tables.Where(t => t != null).Select(t => t.DisplayName)),
                     plan.Summary ?? string.Empty);
@@ -3233,12 +3469,21 @@ namespace DataverseAI.TextToSolution
                 AppendChatMessage("AI Architect", aiMessage);
 
                 RenderSchemaPlan(plan);
-                if (_tsbDeploy != null) _tsbDeploy.Enabled = true;
-                if (_btnDeployFromSchema != null) _btnDeployFromSchema.Enabled = true;
+                if (_tsbDeploy != null)
+                {
+                    _tsbDeploy.Enabled = true;
+                    _tsbDeploy.Text = "🚀 Deploy";
+                }
+                if (_btnDeployFromSchema != null)
+                {
+                    _btnDeployFromSchema.Enabled = true;
+                    _btnDeployFromSchema.Text = "🚀 Review & Deploy to Dataverse";
+                }
+                if (_btnWorkspaceDeploy != null) _btnWorkspaceDeploy.Enabled = true;
                 if (_tsbExportJson != null) _tsbExportJson.Enabled = true;
 
                 SwitchMainView("workspace");
-                _lblChatStatus.Text = "Schema generated! Review items and click Deploy.";
+                _lblChatStatus.Text = "Schema generated! Review Solution Name, Prefix, and tables, then click Review & Deploy.";
             }
             catch (Exception ex)
             {
@@ -3313,10 +3558,18 @@ namespace DataverseAI.TextToSolution
 
             PopulateTargetTableDropdown();
 
-            _txtSolDisplayName.Text = plan.Solution.DisplayName;
-            _txtSolUniqueName.Text = plan.Solution.UniqueName;
-            _txtSolPrefix.Text = plan.Solution.PublisherPrefix;
-            _txtSolVersion.Text = plan.Solution.Version;
+            _isRenderingPlan = true;
+            try
+            {
+                _txtSolDisplayName.Text = plan.Solution.DisplayName;
+                _txtSolUniqueName.Text = plan.Solution.UniqueName;
+                _txtSolPrefix.Text = plan.Solution.PublisherPrefix;
+                _txtSolVersion.Text = plan.Solution.Version;
+            }
+            finally
+            {
+                _isRenderingPlan = false;
+            }
             UpdateConnectionStatus();
 
             _chkArrangeForm.Checked = plan.Solution.ArrangeFormLayout;
@@ -3562,7 +3815,7 @@ namespace DataverseAI.TextToSolution
                 _currentPlan.Solution = new SolutionMetadataPlan();
             }
 
-            // Sync top textboxes & checkboxes back into plan
+            // Sync current Solution Config fields into plan first
             _currentPlan.Solution.DisplayName = _txtSolDisplayName.Text.Trim();
             _currentPlan.Solution.UniqueName = _txtSolUniqueName.Text.Trim();
             _currentPlan.Solution.PublisherPrefix = _txtSolPrefix.Text.Trim();
@@ -3573,21 +3826,37 @@ namespace DataverseAI.TextToSolution
             _currentPlan.Solution.AddToSiteMap = _chkAddToSiteMap.Checked;
             _currentPlan.Solution.GenerateClientScript = _chkGenerateClientScript.Checked;
 
-            string confirmPrompt = string.Format(
-                "Are you sure you want to deploy solution '{0}' into the connected environment '{1}'?\n\n" +
-                "This will:\n" +
-                "• Create publisher, solution, tables, and typed columns\n" +
-                "• Configure 1:N entity relationships\n" +
-                (_currentPlan.Solution.ArrangeFormLayout ? "• ✨ Auto-arrange Main Forms into 3-column structured sections\n" : "") +
-                (_currentPlan.Solution.ConfigureViews ? "• 📊 Configure entity views with typed business grid columns\n" : "") +
-                (_currentPlan.Solution.GenerateClientScript ? "• 📜 Generate & link JavaScript form scripts\n" : "") +
-                (_currentPlan.Solution.AddToSiteMap ? "• 🗺️ Create dedicated Zone, Groups, and SubAreas in SiteMap navigation\n" : "") +
-                "• Publish all customizations",
-                _currentPlan.Solution.DisplayName,
-                (this.ConnectionDetail != null ? this.ConnectionDetail.OrganizationFriendlyName : "Connected Org"));
+            string envName = (this.ConnectionDetail != null && !string.IsNullOrWhiteSpace(this.ConnectionDetail.OrganizationFriendlyName))
+                ? this.ConnectionDetail.OrganizationFriendlyName
+                : (this.ConnectionDetail != null ? this.ConnectionDetail.Organization : "Connected Org");
 
-            var confirm = MessageBox.Show(confirmPrompt, "Confirm Deployment", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
-            if (confirm != DialogResult.Yes) return;
+            // Always show the Pre-Deployment Review & Identity Dialog so user clearly confirms Name, Prefix, Version & Options!
+            string prevPrefix = _currentPlan.Solution.PublisherPrefix;
+            using (var deployDlg = new DeploySolutionDialog(_currentPlan, envName, _isLiveSolutionLoaded))
+            {
+                if (deployDlg.ShowDialog(this) != DialogResult.OK) return;
+
+                _currentPlan.Solution.DisplayName = deployDlg.SolutionDisplayName;
+                _currentPlan.Solution.UniqueName = deployDlg.SolutionUniqueName;
+                _currentPlan.Solution.Version = deployDlg.SolutionVersion;
+                _currentPlan.Solution.ArrangeFormLayout = deployDlg.ArrangeFormLayout;
+                _currentPlan.Solution.ConfigureViews = deployDlg.ConfigureViews;
+                _currentPlan.Solution.AddToSiteMap = deployDlg.AddToSiteMap;
+                _currentPlan.Solution.GenerateClientScript = deployDlg.GenerateClientScript;
+
+                if (!_isLiveSolutionLoaded &&
+                    !string.Equals(prevPrefix, deployDlg.PublisherPrefix, StringComparison.OrdinalIgnoreCase))
+                {
+                    SchemaJsonParser.ReapplyPublisherPrefix(_currentPlan, prevPrefix, deployDlg.PublisherPrefix);
+                }
+                else
+                {
+                    _currentPlan.Solution.PublisherPrefix = deployDlg.PublisherPrefix;
+                }
+
+                // Sync back to Solution Config UI & Workspace banner
+                RenderSchemaPlan(_currentPlan);
+            }
 
             SwitchMainView("logs");
             _lblLogStatus.Text = "Deployment in progress...";
@@ -3596,6 +3865,7 @@ namespace DataverseAI.TextToSolution
 
             _tsbDeploy.Enabled = false;
             _btnDeployFromSchema.Enabled = false;
+            if (_btnWorkspaceDeploy != null) _btnWorkspaceDeploy.Enabled = false;
 
             WorkAsync(new WorkAsyncInfo
             {
@@ -3683,12 +3953,22 @@ namespace DataverseAI.TextToSolution
                 {
                     _tsbDeploy.Enabled = true;
                     _btnDeployFromSchema.Enabled = true;
+                    if (_btnWorkspaceDeploy != null) _btnWorkspaceDeploy.Enabled = true;
 
                     if (args.Error != null)
                     {
                         _lblLogStatus.Text = "Deployment failed!";
-                        AppendLogEntry(new DeploymentLogEntry { Level = LogLevel.Error, Message = "CRITICAL ERROR: " + args.Error.Message });
-                        MessageBox.Show("Deployment encountered an error:\n\n" + args.Error.Message, "Deployment Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                        string errText = args.Error.Message ?? "Unknown deployment error.";
+                        string friendlyTip = string.Empty;
+                        if (errText.IndexOf("CheckPrivilege failed", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            errText.IndexOf("prvCreateEntity", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            errText.IndexOf("CrmSecurityException", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            friendlyTip = "💡 Missing Dataverse Security Privilege: Your account needs the 'System Customizer' or 'System Administrator' security role in this environment to create or customize tables and solutions.\n\n";
+                            AppendLogEntry(new DeploymentLogEntry { Level = LogLevel.Warning, Message = friendlyTip.Trim() });
+                        }
+                        AppendLogEntry(new DeploymentLogEntry { Level = LogLevel.Error, Message = "CRITICAL ERROR: " + errText });
+                        MessageBox.Show(this, friendlyTip + "Deployment encountered an error:\n\n" + errText, "Deployment Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
                     }
                     else
                     {
@@ -3698,7 +3978,7 @@ namespace DataverseAI.TextToSolution
                         {
                             RenderSchemaPlan(_currentPlan);
                         }
-                        MessageBox.Show("Dataverse Solution, Tables, Form Layouts, Client Scripts, and SiteMap navigation have been deployed and published successfully!", "Deployment Complete", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                        MessageBox.Show(this, "Dataverse Solution, Tables, Form Layouts, Client Scripts, and SiteMap navigation have been deployed and published successfully!", "Deployment Complete", MessageBoxButtons.OK, MessageBoxIcon.Information);
                     }
                 }
             });
@@ -3908,6 +4188,8 @@ namespace DataverseAI.TextToSolution
                     string activeModel = string.Equals(_settings.AiProvider, "Claude", StringComparison.OrdinalIgnoreCase)
                         ? _settings.ClaudeModel
                         : _settings.GeminiModel;
+                    if (_txtNewSolPrefix != null && !string.IsNullOrWhiteSpace(_settings.DefaultPublisherPrefix))
+                        _txtNewSolPrefix.Text = _settings.DefaultPublisherPrefix.Trim().ToLowerInvariant();
                     if (_lblChatStatus != null)
                         _lblChatStatus.Text = string.Format("Configured AI: {0} ({1})", _settings.AiProvider, activeModel);
                 }

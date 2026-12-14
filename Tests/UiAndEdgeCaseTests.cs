@@ -86,7 +86,7 @@ namespace DataverseAI.TextToSolution.Tests
                     Run("2. Control_FreshProfileInit_NoNullSettings_WelcomeShown", Test_Control_FreshProfileInit);
                     Run("3. Control_Interfaces_GitHubAndHelp", Test_Control_Interfaces);
                     Run("4. Control_NavigationAndExtremeResize_ZeroSplitterCrash", Test_Control_NavigationAndResize);
-                    Run("5. Control_StarterTemplatesPopulatePrompt", Test_Control_StarterTemplates);
+                    Run("5. Control_NewSolutionTargetBar_NoTemplates_AndWorkspaceBanner", Test_Control_NewSolutionTargetBar);
                     Run("6. Control_RenderSchemaPlan_NullPartialAndFull", Test_Control_RenderSchemaPlan);
                     Run("7. Control_PerTableAssistantChatAndClear", Test_Control_PerTableAssistantChat);
                     Run("8. Control_DisconnectedStatusAndClearChat", Test_Control_DisconnectedAndClearChat);
@@ -94,6 +94,7 @@ namespace DataverseAI.TextToSolution.Tests
                     Run("10. Dialog_DiffPreviewDialog_EmptyAndDeletions", Test_Dialog_DiffPreview);
                     Run("11. Dialog_SolutionHistoryDialog_OfflineNullAndPopulated", Test_Dialog_SolutionHistory);
                     Run("12. Dialog_CleanSolutionDialog_DefaultsAndResize", Test_Dialog_CleanSolution);
+                    Run("13. Dialog_DeploySolution_AndReapplyPublisherPrefix", Test_Dialog_DeploySolution_AndReapplyPrefix);
                 }
                 catch (Exception ex)
                 {
@@ -111,10 +112,10 @@ namespace DataverseAI.TextToSolution.Tests
             }
 
             // Non-UI functional & edge-case tests
-            Run("13. SchemaJsonParser_CleanParseSanitizeAndDeltaEdgeCases", Test_SchemaJsonParser_EdgeCases);
-            Run("14. ModificationValidator_NullEmptyErrorsAndValidations", Test_ModificationValidator_EdgeCases);
-            Run("15. AiService_NullAndMissingApiKeyValidation", Test_AiService_Validation);
-            Run("16. SolutionHistoryService_LineDiffAndPlanRoundTrip", Test_SolutionHistoryService_RoundTrip);
+            Run("14. SchemaJsonParser_CleanParseSanitizeAndDeltaEdgeCases", Test_SchemaJsonParser_EdgeCases);
+            Run("15. ModificationValidator_NullEmptyErrorsAndValidations", Test_ModificationValidator_EdgeCases);
+            Run("16. AiService_NullAndMissingApiKeyValidation", Test_AiService_Validation);
+            Run("17. SolutionHistoryService_LineDiffAndPlanRoundTrip", Test_SolutionHistoryService_RoundTrip);
 
             Console.WriteLine("-----------------------------------------------------------------");
             Console.WriteLine(string.Format("  UI & EDGE-CASE SUMMARY: {0} Passed, {1} Failed", _passed, _failed));
@@ -346,32 +347,99 @@ namespace DataverseAI.TextToSolution.Tests
             }
         }
 
-        private static void Test_Control_StarterTemplates()
+        private static void Test_Control_NewSolutionTargetBar()
         {
             using (var ctrl = new TextToSolutionControl())
             using (var host = CreateOffscreenHost(ctrl))
             {
                 var pnlChat = GetField<Panel>(ctrl, "_pnlViewChat");
-                var txtPrompt = GetField<TextBox>(ctrl, "_txtPrompt");
                 var btnSend = GetField<Button>(ctrl, "_btnSend");
+                var txtName = GetField<TextBox>(ctrl, "_txtNewSolName");
+                var txtPrefix = GetField<TextBox>(ctrl, "_txtNewSolPrefix");
+                var txtVer = GetField<TextBox>(ctrl, "_txtNewSolVersion");
 
-                var allButtons = FindControls<Button>(pnlChat)
-                    .Where(b => b != btnSend && b.Visible && !string.IsNullOrWhiteSpace(b.Text))
-                    .ToList();
+                // Confirm childish starter template buttons are completely removed
+                var extraButtons = FindControls<Button>(pnlChat).Where(b => b != btnSend).ToList();
+                Assert(extraButtons.Count == 0, "Expected 0 template buttons in New Solution view, found " + extraButtons.Count);
 
-                Assert(allButtons.Count >= 4, "Expected at least 4 starter template buttons, found " + allButtons.Count);
+                Assert(txtName != null && txtPrefix != null && txtVer != null, "Target Solution Identity inputs must exist");
+                Assert(!string.IsNullOrWhiteSpace(txtPrefix.Text), "Default publisher prefix must be populated");
+                Assert(txtVer.Text == "1.0.0.0", "Default version should be 1.0.0.0");
 
-                var seenPrompts = new HashSet<string>();
-                foreach (var b in allButtons)
-                {
-                    b.PerformClick();
-                    Application.DoEvents();
-                    Assert(!string.IsNullOrWhiteSpace(txtPrompt.Text),
-                        "Clicking template button '" + b.Text + "' did not populate prompt textbox!");
-                    seenPrompts.Add(txtPrompt.Text);
-                }
-                Assert(seenPrompts.Count >= 4, "Starter templates should produce distinct prompts");
+                // Verify Workspace banner reflects rendered plan & enables Review & Deploy CTA
+                var btnWsDeploy = GetField<Button>(ctrl, "_btnWorkspaceDeploy");
+                var lblWsTitle = GetField<Label>(ctrl, "_lblWorkspaceSolTitle");
+                var lblWsMeta = GetField<Label>(ctrl, "_lblWorkspaceSolMeta");
+                Assert(!btnWsDeploy.Enabled, "Workspace Deploy button must be disabled before a plan is loaded");
+
+                var plan = BuildSamplePlan();
+                InvokeMethod(ctrl, "RenderSchemaPlan", new object[] { plan });
+                Application.DoEvents();
+
+                Assert(btnWsDeploy.Enabled, "Workspace Deploy button must be enabled after RenderSchemaPlan");
+                Assert(lblWsTitle.Text.Contains("Fleet Management (FleetManagement)"), "Workspace banner title mismatch: " + lblWsTitle.Text);
+                Assert(lblWsMeta.Text.Contains("ai_"), "Workspace banner meta should show publisher prefix: " + lblWsMeta.Text);
             }
+        }
+
+        private static void Test_Dialog_DeploySolution_AndReapplyPrefix()
+        {
+            var plan = BuildSamplePlan();
+            // Add a standard table to ensure ReapplyPublisherPrefix never touches standard Dataverse names
+            plan.Tables.Add(new TablePlan
+            {
+                SchemaName = "account",
+                DisplayName = "Account",
+                PrimaryAttributeName = "name",
+                Attributes = new List<AttributePlan>
+                {
+                    new AttributePlan { SchemaName = "name", DisplayName = "Name", DataType = "Text" },
+                    new AttributePlan { SchemaName = "ai_rating", DisplayName = "Rating", DataType = "Text" }
+                }
+            });
+
+            using (var dlg = new DeploySolutionDialog(plan, "DEV Sandbox", false))
+            {
+                dlg.StartPosition = FormStartPosition.Manual;
+                dlg.Location = new Point(-32000, -32000);
+                dlg.Show();
+                Application.DoEvents();
+
+                var txtDisp = GetField<TextBox>(dlg, "_txtDisplayName");
+                var txtUniq = GetField<TextBox>(dlg, "_txtUniqueName");
+                var txtPfx = GetField<TextBox>(dlg, "_txtPrefix");
+                var btnDeploy = GetField<Button>(dlg, "_btnDeploy");
+
+                // Verify Deploy button is inside visible client area
+                var pt = dlg.PointToClient(btnDeploy.PointToScreen(Point.Empty));
+                Assert(pt.X >= 0 && pt.X + btnDeploy.Width <= dlg.ClientSize.Width && pt.Y >= 0 && pt.Y + btnDeploy.Height <= dlg.ClientSize.Height,
+                    "DeploySolutionDialog deploy button must be fully visible inside client bounds");
+
+                // Edit DisplayName -> UniqueName auto-syncs; change Prefix to 'acme'
+                txtDisp.Text = "Acme Fleet Pro";
+                txtPfx.Text = "acme";
+                Application.DoEvents();
+                Assert(txtUniq.Text == "AcmeFleetPro", "UniqueName should auto-sync to AcmeFleetPro, got " + txtUniq.Text);
+
+                InvokeMethod(dlg, "BtnDeploy_Click", new object[] { dlg, EventArgs.Empty });
+                Assert(dlg.SolutionDisplayName == "Acme Fleet Pro", "DisplayName not captured");
+                Assert(dlg.SolutionUniqueName == "AcmeFleetPro", "UniqueName not captured");
+                Assert(dlg.PublisherPrefix == "acme", "Prefix not captured");
+            }
+
+            // Test ReapplyPublisherPrefix across custom tables, lookups, scripts, views, and standard tables
+            SchemaJsonParser.ReapplyPublisherPrefix(plan, "ai", "acme");
+            Assert(plan.Solution.PublisherPrefix == "acme", "Solution prefix should be acme");
+            Assert(plan.Tables[0].SchemaName == "acme_vehicle", "Custom table prefix not updated: " + plan.Tables[0].SchemaName);
+            Assert(plan.Tables[0].PrimaryAttributeName == "acme_name", "Primary attr prefix not updated");
+            Assert(plan.Tables[0].Attributes[1].SchemaName == "acme_plate", "Custom attribute prefix not updated");
+            Assert(plan.Tables[0].ViewColumns[0] == "acme_name", "View column prefix not updated");
+            Assert(plan.Tables[0].ClientScripts[0].ScriptName == "acme_vehicle_scripts.js", "ScriptName prefix not updated");
+            Assert(plan.Tables[1].Relationships[0].ParentTable == "acme_vehicle", "Relationship ParentTable not updated");
+            Assert(plan.Tables[1].Relationships[0].LookupAttributeSchemaName == "acme_vehicleid", "Relationship lookup attr not updated");
+            Assert(plan.Tables[2].SchemaName == "account", "Standard table 'account' must NOT be prefixed!");
+            Assert(plan.Tables[2].Attributes[0].SchemaName == "name", "Standard attr 'name' must NOT be prefixed!");
+            Assert(plan.Tables[2].Attributes[1].SchemaName == "acme_rating", "Custom attr on standard table must be re-prefixed!");
         }
 
         private static void Test_Control_RenderSchemaPlan()

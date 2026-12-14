@@ -15,8 +15,10 @@
     <summary>Natural-language Dataverse solution builder, surgical FormXML/View/Business Rule editor, and version rollback tool for XrmToolBox.</summary>
     <releaseNotes>v1.2026.12.2:
 - Fixed NullReferenceException when clicking "Generate Solution Schema" on a fresh install before opening Settings
+- Added Target Solution Identity bar (Name, Publisher Prefix, Version) on New Solution, an Active Solution banner with Review &amp; Deploy CTA in Workspace, and a Pre-Deployment Review Dialog with automatic custom prefix rewriting before first deploy
+- Removed starter template buttons for a cleaner professional builder UI
 - Wired Dataverse actions (Load Solution, Refresh, Deploy, Clean) through XrmToolBox ExecuteMethod to automatically prompt for a connection when disconnected
-- Hardened null-safety and async disposal across Settings, Diff Preview, Version History, AI Assistant, and JSON parsers
+- Upgraded Gemini/Claude structured JSON handling, transient error retries, Settings DPI layout, and Dataverse privilege error guidance
 - Improved NuGet package README Markdown rendering
 
 v1.2026.12.1:

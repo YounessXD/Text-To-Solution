@@ -9,15 +9,17 @@ if (-not $dll -or -not (Test-Path $dll)) {
 }
 [System.Reflection.Assembly]::LoadFrom($dll) | Out-Null
 
-# Locate optional XrmToolBox install folder so UI tests can instantiate PluginControlBase cleanly
+# Locate XrmToolBox host assemblies from local NuGet packages\ or optional XrmToolBox install folder
 $xrmDirs = @()
+Get-ChildItem -Path "packages" -Directory -ErrorAction SilentlyContinue | ForEach-Object {
+    foreach ($sub in @("lib\net48", "lib\net472", "lib\net47", "lib\net462", "lib\net461", "lib\net46", "lib\net452", "lib\net45", "lib\netstandard2.0")) {
+        $cand = Join-Path $_.FullName $sub
+        if (Test-Path $cand) { $xrmDirs += $cand }
+    }
+}
 if ($env:XRMTOOLBOX_PATH -and (Test-Path $env:XRMTOOLBOX_PATH)) { $xrmDirs += $env:XRMTOOLBOX_PATH }
 foreach ($p in @((Join-Path $env:LOCALAPPDATA "XrmToolBox"), "C:\XrmToolBox")) {
-    if (Test-Path $p) { $xrmDirs += $p }
-}
-if ($xrmDirs.Count -eq 0) {
-    $foundExe = Get-ChildItem -Path (Join-Path $env:USERPROFILE "Desktop") -Filter "XrmToolBox.exe" -Recurse -Depth 3 -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($foundExe) { $xrmDirs += $foundExe.DirectoryName }
+    if (Test-Path (Join-Path $p "XrmToolBox.exe")) { $xrmDirs += $p }
 }
 [DataverseAI.TextToSolution.Tests.UiAndEdgeCaseTests]::RegisterHostAssemblyDirs([string[]]$xrmDirs)
 

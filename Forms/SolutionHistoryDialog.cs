@@ -105,6 +105,7 @@ namespace DataverseAI.TextToSolution.Forms
             var lblTitle = new Label
             {
                 Text = "🕒 Version History & Snapshots",
+                UseMnemonic = false,
                 Font = new Font("Segoe UI", 11F, FontStyle.Bold),
                 ForeColor = Color.FromArgb(15, 23, 42),
                 Dock = DockStyle.Left,
@@ -315,6 +316,7 @@ namespace DataverseAI.TextToSolution.Forms
             var lblTimelineHdr = new Label
             {
                 Text = "📜 Saved Versions & Commit Timeline (Newest First)",
+                UseMnemonic = false,
                 Dock = DockStyle.Top,
                 Height = 34,
                 BackColor = Color.FromArgb(249, 250, 251),

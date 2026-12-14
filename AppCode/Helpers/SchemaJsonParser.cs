@@ -604,6 +604,132 @@ namespace DataverseAI.TextToSolution.AppCode.Helpers
             return JsonConvert.SerializeObject(plan, Formatting.Indented);
         }
 
+        /// <summary>
+        /// Safely rewrites custom table, column, lookup, relationship, view, form layout, and script prefixes
+        /// when the user edits the Publisher Prefix before first deployment of a newly generated solution.
+        /// Standard Dataverse tables/attributes (without the old prefix) are left untouched.
+        /// </summary>
+        public static void ReapplyPublisherPrefix(SolutionPlan plan, string oldPrefix, string newPrefix)
+        {
+            if (plan == null) return;
+            string cleanNew = Regex.Replace((newPrefix ?? string.Empty).Trim().ToLowerInvariant(), @"[^a-z0-9]", "");
+            if (cleanNew.Length < 2) return;
+            if (cleanNew.Length > 8) cleanNew = cleanNew.Substring(0, 8);
+
+            string cleanOld = Regex.Replace((oldPrefix ?? string.Empty).Trim().ToLowerInvariant(), @"[^a-z0-9]", "");
+            if (plan.Solution != null)
+            {
+                plan.Solution.PublisherPrefix = cleanNew;
+            }
+            if (string.IsNullOrEmpty(cleanOld) || string.Equals(cleanOld, cleanNew, StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+
+            string oldP = cleanOld + "_";
+            string newP = cleanNew + "_";
+
+            Func<string, string> swap = (val) =>
+            {
+                if (string.IsNullOrWhiteSpace(val)) return val;
+                string trimmed = val.Trim();
+                if (trimmed.StartsWith(oldP, StringComparison.OrdinalIgnoreCase))
+                {
+                    return newP + trimmed.Substring(oldP.Length);
+                }
+                return trimmed;
+            };
+
+            if (plan.Tables == null) return;
+            foreach (var tbl in plan.Tables)
+            {
+                if (tbl == null) continue;
+                tbl.SchemaName = swap(tbl.SchemaName);
+                tbl.PrimaryAttributeName = swap(tbl.PrimaryAttributeName);
+
+                if (tbl.Attributes != null)
+                {
+                    foreach (var attr in tbl.Attributes)
+                    {
+                        if (attr == null) continue;
+                        attr.SchemaName = swap(attr.SchemaName);
+                        attr.LookupTargetTable = swap(attr.LookupTargetTable);
+                    }
+                }
+
+                if (tbl.Relationships != null)
+                {
+                    foreach (var rel in tbl.Relationships)
+                    {
+                        if (rel == null) continue;
+                        rel.ParentTable = swap(rel.ParentTable);
+                        rel.ChildTable = swap(rel.ChildTable);
+                        rel.LookupAttributeSchemaName = swap(rel.LookupAttributeSchemaName);
+                    }
+                }
+
+                if (tbl.ViewColumns != null)
+                {
+                    for (int i = 0; i < tbl.ViewColumns.Count; i++)
+                    {
+                        tbl.ViewColumns[i] = swap(tbl.ViewColumns[i]);
+                    }
+                }
+
+                if (tbl.ClientScripts != null)
+                {
+                    foreach (var sc in tbl.ClientScripts)
+                    {
+                        if (sc == null) continue;
+                        sc.ScriptName = swap(sc.ScriptName);
+                        sc.TargetTable = swap(sc.TargetTable);
+                        if (!string.IsNullOrEmpty(sc.JavaScriptCode))
+                        {
+                            sc.JavaScriptCode = Regex.Replace(sc.JavaScriptCode, @"\b" + Regex.Escape(oldP), newP, RegexOptions.IgnoreCase);
+                        }
+                        if (sc.EventHandlers != null)
+                        {
+                            foreach (var eh in sc.EventHandlers)
+                            {
+                                if (eh == null) continue;
+                                eh.FunctionName = swap(eh.FunctionName);
+                                eh.FieldTarget = swap(eh.FieldTarget);
+                            }
+                        }
+                    }
+                }
+
+                if (tbl.FormLayout != null && tbl.FormLayout.Tabs != null)
+                {
+                    foreach (var tab in tbl.FormLayout.Tabs)
+                    {
+                        if (tab == null || tab.Sections == null) continue;
+                        foreach (var sec in tab.Sections)
+                        {
+                            if (sec == null) continue;
+                            if (sec.Rows != null)
+                            {
+                                foreach (var row in sec.Rows)
+                                {
+                                    if (row == null) continue;
+                                    for (int i = 0; i < row.Count; i++) row[i] = swap(row[i]);
+                                }
+                            }
+                            if (sec.Subgrids != null)
+                            {
+                                foreach (var sg in sec.Subgrids)
+                                {
+                                    if (sg == null) continue;
+                                    sg.TargetEntity = swap(sg.TargetEntity);
+                                    sg.RelationshipName = swap(sg.RelationshipName);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         public static ComponentAction ParseAction(string action)
         {
             if (string.IsNullOrWhiteSpace(action)) return ComponentAction.Update;

@@ -38,9 +38,10 @@ namespace DataverseAI.TextToSolution.Forms
         private void InitializeComponent()
         {
             this.Text = "AI Solution Architect — Configuration";
-            this.Size = new Size(560, 620);
+            this.Size = new Size(680, 700);
+            this.MinimumSize = new Size(600, 560);
             this.StartPosition = FormStartPosition.CenterParent;
-            this.FormBorderStyle = FormBorderStyle.FixedDialog;
+            this.FormBorderStyle = FormBorderStyle.Sizable;
             this.MaximizeBox = false;
             this.MinimizeBox = false;
             this.Font = new Font("Segoe UI", 9F, FontStyle.Regular, GraphicsUnit.Point);
@@ -49,11 +50,12 @@ namespace DataverseAI.TextToSolution.Forms
             var mainPanel = new TableLayoutPanel
             {
                 Dock = DockStyle.Fill,
-                Padding = new Padding(15),
+                Padding = new Padding(15, 14, 15, 10),
                 ColumnCount = 1,
-                RowCount = 5,
+                RowCount = 4,
                 AutoScroll = true
             };
+            mainPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
 
             // 1. Provider Selection Group
             var pnlProvider = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, Margin = new Padding(0, 0, 0, 10) };
@@ -81,7 +83,7 @@ namespace DataverseAI.TextToSolution.Forms
             layoutGemini.Controls.Add(new Label { Text = "Model Name:", AutoSize = true, Anchor = AnchorStyles.Left }, 0, 2);
             var pnlGeminiModelRow = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, AutoSize = true, Margin = new Padding(0) };
             pnlGeminiModelRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
-            pnlGeminiModelRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 112F));
+            pnlGeminiModelRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 128F));
 
             _cboGeminiModel = new ComboBox { Dock = DockStyle.Fill, Margin = new Padding(0, 2, 6, 2) };
             _cboGeminiModel.Items.AddRange(new object[]
@@ -128,9 +130,10 @@ namespace DataverseAI.TextToSolution.Forms
 
             var lblGeminiHint = new Label
             {
-                Text = "Default: gemini-3.5-flash-lite (high free-tier quota). Click 'Fetch Models' to load all live models for your key, or type any model ID.\nThinking level controls reasoning depth (HIGH = best reasoning, LOW = fast, OFF = standard).\nGet a Gemini API key at: https://aistudio.google.com",
+                Text = "Default: gemini-3.5-flash-lite. Click 'Fetch Models' to load live models for your key, or type any model ID.\nThinking level controls reasoning depth (HIGH = best reasoning, LOW = fast, OFF = standard).\nGet a Gemini API key at: https://aistudio.google.com",
                 ForeColor = Color.DimGray,
                 AutoSize = true,
+                MaximumSize = new Size(440, 0),
                 Margin = new Padding(0, 6, 0, 4)
             };
             layoutGemini.Controls.Add(lblGeminiHint, 1, 4);
@@ -154,7 +157,7 @@ namespace DataverseAI.TextToSolution.Forms
             layoutClaude.Controls.Add(new Label { Text = "Model Name:", AutoSize = true, Anchor = AnchorStyles.Left }, 0, 2);
             var pnlClaudeModelRow = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, AutoSize = true, Margin = new Padding(0) };
             pnlClaudeModelRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
-            pnlClaudeModelRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 112F));
+            pnlClaudeModelRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 128F));
 
             _cboClaudeModel = new ComboBox { Dock = DockStyle.Fill, Margin = new Padding(0, 2, 6, 2) };
             _cboClaudeModel.Items.AddRange(new object[]
@@ -189,9 +192,10 @@ namespace DataverseAI.TextToSolution.Forms
 
             var lblClaudeHint = new Label
             {
-                Text = "Default: claude-sonnet-5-5. Click 'Fetch Models' to load all live models for your Anthropic key, or type any model ID.\nGet a Claude API key at: https://console.anthropic.com",
+                Text = "Default: claude-sonnet-5-5. Click 'Fetch Models' to load live models for your Anthropic key, or type any model ID.\nGet a Claude API key at: https://console.anthropic.com",
                 ForeColor = Color.DimGray,
                 AutoSize = true,
+                MaximumSize = new Size(440, 0),
                 Margin = new Padding(0, 6, 0, 4)
             };
             layoutClaude.Controls.Add(lblClaudeHint, 1, 3);
@@ -216,28 +220,45 @@ namespace DataverseAI.TextToSolution.Forms
             grpDataverse.Controls.Add(layoutDv);
             mainPanel.Controls.Add(grpDataverse);
 
-            // 5. Action Buttons Panel
-            var pnlButtons = new FlowLayoutPanel
+            // 5. Pinned Footer Action Buttons Bar (always visible regardless of DPI/scroll)
+            var pnlFooter = new Panel
             {
                 Dock = DockStyle.Bottom,
-                FlowDirection = FlowDirection.RightToLeft,
-                AutoSize = true,
-                Padding = new Padding(0, 10, 0, 0)
+                Height = 56,
+                BackColor = Color.FromArgb(248, 249, 250),
+                Padding = new Padding(15, 11, 15, 11)
+            };
+            pnlFooter.Paint += (s, e) =>
+            {
+                using (var pen = new Pen(Color.FromArgb(221, 226, 233)))
+                    e.Graphics.DrawLine(pen, 0, 0, pnlFooter.Width, 0);
             };
 
-            _btnCancel = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel, Size = new Size(85, 30), BackColor = Color.WhiteSmoke };
-            _btnSave = new Button { Text = "Save", DialogResult = DialogResult.OK, Size = new Size(85, 30), BackColor = Color.FromArgb(0, 120, 212), ForeColor = Color.White };
+            var pnlButtons = new FlowLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                FlowDirection = FlowDirection.RightToLeft,
+                WrapContents = false,
+                BackColor = Color.Transparent
+            };
+
+            _btnCancel = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel, Size = new Size(90, 32), BackColor = Color.White, FlatStyle = FlatStyle.Flat, Cursor = Cursors.Hand };
+            _btnCancel.FlatAppearance.BorderColor = Color.FromArgb(209, 213, 219);
+            _btnSave = new Button { Text = "Save", DialogResult = DialogResult.OK, Size = new Size(90, 32), BackColor = Color.FromArgb(0, 120, 212), ForeColor = Color.White, FlatStyle = FlatStyle.Flat, Font = new Font("Segoe UI", 9F, FontStyle.Bold), Cursor = Cursors.Hand, Margin = new Padding(0, 0, 8, 0) };
+            _btnSave.FlatAppearance.BorderSize = 0;
             _btnSave.Click += BtnSave_Click;
 
-            _btnTest = new Button { Text = "Test AI Connection", Size = new Size(140, 30), BackColor = Color.FromArgb(243, 242, 241), Margin = new Padding(0, 0, 15, 0) };
+            _btnTest = new Button { Text = "Test AI Connection", Size = new Size(150, 32), BackColor = Color.White, FlatStyle = FlatStyle.Flat, Cursor = Cursors.Hand, Margin = new Padding(0, 0, 14, 0) };
+            _btnTest.FlatAppearance.BorderColor = Color.FromArgb(209, 213, 219);
             _btnTest.Click += BtnTest_Click;
 
             pnlButtons.Controls.AddRange(new Control[] { _btnCancel, _btnSave, _btnTest });
-            mainPanel.Controls.Add(pnlButtons);
+            pnlFooter.Controls.Add(pnlButtons);
 
             this.AcceptButton = _btnSave;
             this.CancelButton = _btnCancel;
             this.Controls.Add(mainPanel);
+            this.Controls.Add(pnlFooter);
         }
 
         private void LoadSettings()

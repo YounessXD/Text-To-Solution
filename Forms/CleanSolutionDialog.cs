@@ -144,6 +144,7 @@ namespace DataverseAI.TextToSolution.Forms
             _btnClean = new Button
             {
                 Text = "🗑️ Wipe Solution & Components",
+                UseMnemonic = false,
                 Width = 240,
                 Height = 34,
                 BackColor = Color.FromArgb(216, 59, 1), // Red / danger

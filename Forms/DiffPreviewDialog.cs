@@ -132,6 +132,7 @@ namespace DataverseAI.TextToSolution.Forms
             _btnConfirm = new Button
             {
                 Text = "🚀 Confirm & Deploy to Dataverse",
+                UseMnemonic = false,
                 DialogResult = DialogResult.OK,
                 Width = 230,
                 Dock = DockStyle.Right,
