@@ -281,6 +281,31 @@ namespace DataverseAI.TextToSolution.Forms
         {
         }
 
+        private void SafeUi(Action action)
+        {
+            if (action == null) return;
+            try
+            {
+                if (this.IsDisposed || this.Disposing || !this.IsHandleCreated) return;
+                if (this.InvokeRequired)
+                {
+                    this.BeginInvoke(new Action(() =>
+                    {
+                        try
+                        {
+                            if (!this.IsDisposed && !this.Disposing && this.IsHandleCreated) action();
+                        }
+                        catch { }
+                    }));
+                }
+                else
+                {
+                    action();
+                }
+            }
+            catch { }
+        }
+
         private async void BtnFetchGeminiModels_Click(object sender, EventArgs e)
         {
             string key = _txtGeminiKey.Text.Trim();
@@ -330,11 +355,14 @@ namespace DataverseAI.TextToSolution.Forms
             }
             finally
             {
-                if (!this.IsDisposed && _btnFetchGeminiModels != null && !_btnFetchGeminiModels.IsDisposed)
+                SafeUi(() =>
                 {
-                    _btnFetchGeminiModels.Enabled = true;
-                    _btnFetchGeminiModels.Text = "🔄 Fetch Models";
-                }
+                    if (_btnFetchGeminiModels != null && !_btnFetchGeminiModels.IsDisposed && !_btnFetchGeminiModels.Disposing && _btnFetchGeminiModels.IsHandleCreated)
+                    {
+                        _btnFetchGeminiModels.Text = "🔄 Fetch Models";
+                        _btnFetchGeminiModels.Enabled = true;
+                    }
+                });
             }
         }
 
@@ -387,11 +415,14 @@ namespace DataverseAI.TextToSolution.Forms
             }
             finally
             {
-                if (!this.IsDisposed && _btnFetchClaudeModels != null && !_btnFetchClaudeModels.IsDisposed)
+                SafeUi(() =>
                 {
-                    _btnFetchClaudeModels.Enabled = true;
-                    _btnFetchClaudeModels.Text = "🔄 Fetch Models";
-                }
+                    if (_btnFetchClaudeModels != null && !_btnFetchClaudeModels.IsDisposed && !_btnFetchClaudeModels.Disposing && _btnFetchClaudeModels.IsHandleCreated)
+                    {
+                        _btnFetchClaudeModels.Text = "🔄 Fetch Models";
+                        _btnFetchClaudeModels.Enabled = true;
+                    }
+                });
             }
         }
 
@@ -429,11 +460,14 @@ namespace DataverseAI.TextToSolution.Forms
             }
             finally
             {
-                if (!this.IsDisposed && _btnTest != null && !_btnTest.IsDisposed)
+                SafeUi(() =>
                 {
-                    _btnTest.Enabled = true;
-                    _btnTest.Text = "Test AI Connection";
-                }
+                    if (_btnTest != null && !_btnTest.IsDisposed && !_btnTest.Disposing && _btnTest.IsHandleCreated)
+                    {
+                        _btnTest.Text = "Test AI Connection";
+                        _btnTest.Enabled = true;
+                    }
+                });
             }
         }
 

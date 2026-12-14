@@ -27,7 +27,7 @@ namespace DataverseAI.TextToSolution
         public void ShowAboutDialog()
         {
             var ver = System.Reflection.Assembly.GetExecutingAssembly().GetName().Version;
-            string versionText = ver != null ? ver.ToString() : "1.2026.12.1";
+            string versionText = ver != null ? ver.ToString() : "1.2026.12.2";
             string aboutMessage = string.Format(
                 "Text-to-Solution AI for XrmToolBox\n" +
                 "Version: {0}\n\n" +
@@ -46,6 +46,7 @@ namespace DataverseAI.TextToSolution
         private bool _settingsLoadedFromStore = false;
         private bool _welcomeShown = false;
         private bool _isRenderingPlan = false;
+        private bool _isSyncingTableSelection = false;
         private SolutionPlan _currentPlan;
         private readonly AiService _aiService;
 
@@ -168,6 +169,18 @@ namespace DataverseAI.TextToSolution
             InitializeComponent();
             EnsureSettingsLoaded();
             EnsureWelcomeInitialized();
+            this.Disposed += (s, e) =>
+            {
+                try
+                {
+                    if (_generationTimer != null)
+                    {
+                        _generationTimer.Stop();
+                        _generationTimer.Dispose();
+                    }
+                }
+                catch { }
+            };
         }
 
         private void EnsureSettingsLoaded()
@@ -1773,38 +1786,53 @@ namespace DataverseAI.TextToSolution
 
         private void ClbTargetTables_ItemCheck(object sender, ItemCheckEventArgs e)
         {
+            if (_isSyncingTableSelection) return;
             if (e.NewValue == CheckState.Checked)
             {
-                // Uncheck other items so single table is targeted
-                for (int i = 0; i < _clbTargetTables.Items.Count; i++)
+                _isSyncingTableSelection = true;
+                try
                 {
-                    if (i != e.Index)
+                    // Uncheck other items so single table is targeted
+                    for (int i = 0; i < _clbTargetTables.Items.Count; i++)
                     {
-                        _clbTargetTables.SetItemChecked(i, false);
-                    }
-                }
-
-                var selected = _clbTargetTables.Items[e.Index] as TablePlan;
-                if (selected != null)
-                {
-                    _focusedTable = selected;
-                    _btnTargetTableDropdown.Text = string.Format("🎯 {0} ({1})  ▼", selected.DisplayName, selected.SchemaName);
-                    UpdateScopeSummary();
-                    RenderAssistantConversationForTable(selected);
-                    // Sync Solution Explorer selection & Live Table Inspector previews
-                    if (_treeSchema != null && _treeSchema.Nodes.Count > 0)
-                    {
-                        foreach (TreeNode tNode in _treeSchema.Nodes[0].Nodes)
+                        if (i != e.Index && _clbTargetTables.GetItemChecked(i))
                         {
-                            var tp = tNode.Tag as TablePlan;
-                            if (tp != null && string.Equals(tp.SchemaName, selected.SchemaName, StringComparison.OrdinalIgnoreCase))
-                            {
-                                _treeSchema.SelectedNode = tNode;
-                                break;
-                            }
+                            _clbTargetTables.SetItemChecked(i, false);
                         }
                     }
-                    this.BeginInvoke(new Action(() => _popupTargetTable.Close()));
+
+                    var selected = _clbTargetTables.Items[e.Index] as TablePlan;
+                    if (selected != null)
+                    {
+                        _focusedTable = selected;
+                        _btnTargetTableDropdown.Text = string.Format("🎯 {0} ({1})  ▼", selected.DisplayName, selected.SchemaName);
+                        UpdateScopeSummary();
+                        RenderAssistantConversationForTable(selected);
+                        // Sync Solution Explorer selection & Live Table Inspector previews
+                        if (_treeSchema != null && _treeSchema.Nodes.Count > 0)
+                        {
+                            foreach (TreeNode tNode in _treeSchema.Nodes[0].Nodes)
+                            {
+                                var tp = tNode.Tag as TablePlan;
+                                if (tp != null && string.Equals(tp.SchemaName, selected.SchemaName, StringComparison.OrdinalIgnoreCase))
+                                {
+                                    if (_treeSchema.SelectedNode != tNode)
+                                    {
+                                        _treeSchema.SelectedNode = tNode;
+                                    }
+                                    break;
+                                }
+                            }
+                        }
+                        if (_popupTargetTable != null && _popupTargetTable.Visible && this.IsHandleCreated)
+                        {
+                            this.BeginInvoke(new Action(() => { if (_popupTargetTable != null && !_popupTargetTable.IsDisposed) _popupTargetTable.Close(); }));
+                        }
+                    }
+                }
+                finally
+                {
+                    _isSyncingTableSelection = false;
                 }
             }
         }
@@ -1822,30 +1850,38 @@ namespace DataverseAI.TextToSolution
                 }
             }
 
-            if (prevSelected != null && _currentPlan != null && _currentPlan.Tables != null)
+            _isSyncingTableSelection = true;
+            try
             {
-                for (int i = 0; i < _clbTargetTables.Items.Count; i++)
+                if (prevSelected != null && _currentPlan != null && _currentPlan.Tables != null)
                 {
-                    var tp = _clbTargetTables.Items[i] as TablePlan;
-                    if (tp != null && string.Equals(tp.SchemaName, prevSelected.SchemaName, StringComparison.OrdinalIgnoreCase))
+                    for (int i = 0; i < _clbTargetTables.Items.Count; i++)
                     {
-                        _clbTargetTables.SetItemChecked(i, true);
-                        _focusedTable = tp;
-                        _btnTargetTableDropdown.Text = string.Format("🎯 {0} ({1})  ▼", tp.DisplayName, tp.SchemaName);
-                        break;
+                        var tp = _clbTargetTables.Items[i] as TablePlan;
+                        if (tp != null && string.Equals(tp.SchemaName, prevSelected.SchemaName, StringComparison.OrdinalIgnoreCase))
+                        {
+                            _clbTargetTables.SetItemChecked(i, true);
+                            _focusedTable = tp;
+                            _btnTargetTableDropdown.Text = string.Format("🎯 {0} ({1})  ▼", tp.DisplayName, tp.SchemaName);
+                            break;
+                        }
                     }
                 }
+                else if (_clbTargetTables.Items.Count > 0)
+                {
+                    _clbTargetTables.SetItemChecked(0, true);
+                    var first = _clbTargetTables.Items[0] as TablePlan;
+                    _focusedTable = first;
+                    _btnTargetTableDropdown.Text = string.Format("🎯 {0} ({1})  ▼", first.DisplayName, first.SchemaName);
+                }
+                else
+                {
+                    _btnTargetTableDropdown.Text = "🎯 Select Target Table...  ▼";
+                }
             }
-            else if (_clbTargetTables.Items.Count > 0)
+            finally
             {
-                _clbTargetTables.SetItemChecked(0, true);
-                var first = _clbTargetTables.Items[0] as TablePlan;
-                _focusedTable = first;
-                _btnTargetTableDropdown.Text = string.Format("🎯 {0} ({1})  ▼", first.DisplayName, first.SchemaName);
-            }
-            else
-            {
-                _btnTargetTableDropdown.Text = "🎯 Select Target Table...  ▼";
+                _isSyncingTableSelection = false;
             }
             UpdateScopeSummary();
             RenderAssistantConversationForTable(_focusedTable);
@@ -1995,11 +2031,22 @@ namespace DataverseAI.TextToSolution
                 _focusedTable = table;
                 if (_clbTargetTables != null && _clbTargetTables.Items.Count > 0)
                 {
-                    for (int i = 0; i < _clbTargetTables.Items.Count; i++)
+                    _isSyncingTableSelection = true;
+                    try
                     {
-                        var tp = _clbTargetTables.Items[i] as TablePlan;
-                        bool match = tp != null && string.Equals(tp.SchemaName, table.SchemaName, StringComparison.OrdinalIgnoreCase);
-                        _clbTargetTables.SetItemChecked(i, match);
+                        for (int i = 0; i < _clbTargetTables.Items.Count; i++)
+                        {
+                            var tp = _clbTargetTables.Items[i] as TablePlan;
+                            bool match = tp != null && string.Equals(tp.SchemaName, table.SchemaName, StringComparison.OrdinalIgnoreCase);
+                            if (_clbTargetTables.GetItemChecked(i) != match)
+                            {
+                                _clbTargetTables.SetItemChecked(i, match);
+                            }
+                        }
+                    }
+                    finally
+                    {
+                        _isSyncingTableSelection = false;
                     }
                     _btnTargetTableDropdown.Text = string.Format("🎯 {0} ({1})  ▼", table.DisplayName, table.SchemaName);
                 }
@@ -2332,11 +2379,18 @@ namespace DataverseAI.TextToSolution
                     _settings,
                     status =>
                     {
-                        if (this.InvokeRequired) this.Invoke(new Action(() => _lblAssistantStatus.Text = status));
-                        else _lblAssistantStatus.Text = status;
+                        if (this.IsDisposed || !this.IsHandleCreated || _lblAssistantStatus == null || _lblAssistantStatus.IsDisposed) return;
+                        try
+                        {
+                            if (this.InvokeRequired) this.Invoke(new Action(() => { if (!_lblAssistantStatus.IsDisposed) _lblAssistantStatus.Text = status; }));
+                            else _lblAssistantStatus.Text = status;
+                        }
+                        catch { }
                     },
                     uiScopes,
                     priorHistory);
+
+                if (this.IsDisposed || !this.IsHandleCreated) return;
 
                 string aiMessage = (desiredResponse != null && !string.IsNullOrWhiteSpace(desiredResponse.AssistantMessage))
                     ? desiredResponse.AssistantMessage.Trim()
@@ -2440,9 +2494,16 @@ namespace DataverseAI.TextToSolution
                                 _currentPlan,
                                 status =>
                                 {
-                                    if (this.InvokeRequired) this.Invoke(new Action(() => _lblAssistantStatus.Text = status));
-                                    else _lblAssistantStatus.Text = status;
+                                    if (this.IsDisposed || !this.IsHandleCreated || _lblAssistantStatus == null || _lblAssistantStatus.IsDisposed) return;
+                                    try
+                                    {
+                                        if (this.InvokeRequired) this.Invoke(new Action(() => { if (!_lblAssistantStatus.IsDisposed) _lblAssistantStatus.Text = status; }));
+                                        else _lblAssistantStatus.Text = status;
+                                    }
+                                    catch { }
                                 });
+
+                            if (this.IsDisposed || !this.IsHandleCreated) return;
 
                             if (deployWarnings.Count > 0)
                             {
@@ -2531,6 +2592,7 @@ namespace DataverseAI.TextToSolution
             }
             catch (Exception ex)
             {
+                if (this.IsDisposed || !this.IsHandleCreated) return;
                 bool isNetworkOrEndpointError =
                     !(ex is System.ServiceModel.FaultException) && (
                         ex is System.ServiceModel.EndpointNotFoundException ||
@@ -2568,7 +2630,18 @@ namespace DataverseAI.TextToSolution
             }
             finally
             {
-                _btnApplyAssistant.Enabled = true;
+                try
+                {
+                    if (!this.IsDisposed && !this.Disposing && this.IsHandleCreated &&
+                        _btnApplyAssistant != null && !_btnApplyAssistant.IsDisposed && !_btnApplyAssistant.Disposing && _btnApplyAssistant.IsHandleCreated)
+                    {
+                        if (this.InvokeRequired)
+                            this.BeginInvoke(new Action(() => { try { if (!_btnApplyAssistant.IsDisposed) _btnApplyAssistant.Enabled = true; } catch { } }));
+                        else
+                            _btnApplyAssistant.Enabled = true;
+                    }
+                }
+                catch { }
             }
         }
 
@@ -2907,7 +2980,18 @@ namespace DataverseAI.TextToSolution
                 Margin = new Padding(0, 0, 6, 0)
             };
             _btnCopyLogs.FlatAppearance.BorderColor = ColCardBorder;
-            _btnCopyLogs.Click += (s, e) => { if (!string.IsNullOrEmpty(_rtbLogs.Text)) Clipboard.SetText(_rtbLogs.Text); };
+            _btnCopyLogs.Click += (s, e) =>
+            {
+                try
+                {
+                    if (_rtbLogs != null && !string.IsNullOrEmpty(_rtbLogs.Text))
+                        Clipboard.SetText(_rtbLogs.Text);
+                }
+                catch (Exception ex)
+                {
+                    MessageBox.Show(this, "Could not copy logs to clipboard:\n" + ex.Message, "Clipboard Busy", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                }
+            };
 
             _btnClearLogs = new Button
             {
@@ -3248,7 +3332,7 @@ namespace DataverseAI.TextToSolution
 
         private void GenerationTimer_Tick(object sender, EventArgs e)
         {
-            if (this.IsDisposed) return;
+            if (this.IsDisposed || this.Disposing || !this.IsHandleCreated) return;
             EnsureSettingsLoaded();
             _secondsElapsed++;
 
@@ -3276,14 +3360,18 @@ namespace DataverseAI.TextToSolution
                 statusText = "Validating JSON schema structure and preparing review architecture...";
             }
 
-            if (_lblGeneratingTitle != null) _lblGeneratingTitle.Text = string.Format("🤖 AI is Generating Solution Schema... ({0}s elapsed)", _secondsElapsed);
-            if (_lblGeneratingDetail != null) _lblGeneratingDetail.Text = statusText;
-            if (_btnSend != null) _btnSend.Text = string.Format("⏳ Generating ({0}s)...", _secondsElapsed);
-            if (_lblChatStatus != null) _lblChatStatus.Text = string.Format("⏳ {0} ({1}s)", statusText, _secondsElapsed);
+            try
+            {
+                if (_lblGeneratingTitle != null && !_lblGeneratingTitle.IsDisposed && _lblGeneratingTitle.IsHandleCreated) _lblGeneratingTitle.Text = string.Format("🤖 AI is Generating Solution Schema... ({0}s elapsed)", _secondsElapsed);
+                if (_lblGeneratingDetail != null && !_lblGeneratingDetail.IsDisposed && _lblGeneratingDetail.IsHandleCreated) _lblGeneratingDetail.Text = statusText;
+                if (_btnSend != null && !_btnSend.IsDisposed && _btnSend.IsHandleCreated) _btnSend.Text = string.Format("⏳ Generating ({0}s)...", _secondsElapsed);
+                if (_lblChatStatus != null && !_lblChatStatus.IsDisposed && _lblChatStatus.IsHandleCreated) _lblChatStatus.Text = string.Format("⏳ {0} ({1}s)", statusText, _secondsElapsed);
 
-            if (_pnlGenerating != null) _pnlGenerating.Refresh();
-            if (_btnSend != null) _btnSend.Refresh();
-            if (_lblChatStatus != null) _lblChatStatus.Refresh();
+                if (_pnlGenerating != null && !_pnlGenerating.IsDisposed && _pnlGenerating.IsHandleCreated) _pnlGenerating.Refresh();
+                if (_btnSend != null && !_btnSend.IsDisposed && _btnSend.IsHandleCreated) _btnSend.Refresh();
+                if (_lblChatStatus != null && !_lblChatStatus.IsDisposed && _lblChatStatus.IsHandleCreated) _lblChatStatus.Refresh();
+            }
+            catch { }
         }
 
         private async void BtnSend_Click(object sender, EventArgs e)
@@ -3399,20 +3487,35 @@ namespace DataverseAI.TextToSolution
                 {
                     plan = await _aiService.GenerateEnterpriseSolutionAsync(effectivePrompt, effectiveSettings, (agentStatus, curr, tot) =>
                     {
-                        if (this.IsDisposed) return;
-                        _lblGeneratingTitle.Text = string.Format("🤖 [Enterprise Mode] {0}", agentStatus);
-                        _lblGeneratingDetail.Text = agentStatus;
-                        _lblChatStatus.Text = string.Format("⏳ {0}", agentStatus);
-                        _pnlGenerating.Refresh();
-                        _btnSend.Refresh();
-                        _lblChatStatus.Refresh();
-                        Application.DoEvents();
+                        if (this.IsDisposed || this.Disposing || !this.IsHandleCreated) return;
+                        Action updateProgress = () =>
+                        {
+                            try
+                            {
+                                if (this.IsDisposed || this.Disposing || !this.IsHandleCreated) return;
+                                if (_lblGeneratingTitle != null && !_lblGeneratingTitle.IsDisposed && _lblGeneratingTitle.IsHandleCreated) _lblGeneratingTitle.Text = string.Format("🤖 [Enterprise Mode] {0}", agentStatus);
+                                if (_lblGeneratingDetail != null && !_lblGeneratingDetail.IsDisposed && _lblGeneratingDetail.IsHandleCreated) _lblGeneratingDetail.Text = agentStatus;
+                                if (_lblChatStatus != null && !_lblChatStatus.IsDisposed && _lblChatStatus.IsHandleCreated) _lblChatStatus.Text = string.Format("⏳ {0}", agentStatus);
+                                if (_pnlGenerating != null && !_pnlGenerating.IsDisposed && _pnlGenerating.IsHandleCreated) _pnlGenerating.Refresh();
+                                if (_btnSend != null && !_btnSend.IsDisposed && _btnSend.IsHandleCreated) _btnSend.Refresh();
+                                if (_lblChatStatus != null && !_lblChatStatus.IsDisposed && _lblChatStatus.IsHandleCreated) _lblChatStatus.Refresh();
+                            }
+                            catch { }
+                        };
+                        try
+                        {
+                            if (this.InvokeRequired) this.BeginInvoke(updateProgress);
+                            else updateProgress();
+                        }
+                        catch { }
                     });
                 }
                 else
                 {
                     plan = await _aiService.GenerateSolutionAsync(effectivePrompt, effectiveSettings);
                 }
+
+                if (this.IsDisposed || !this.IsHandleCreated) return;
 
                 if (plan == null)
                 {
@@ -3487,24 +3590,42 @@ namespace DataverseAI.TextToSolution
             }
             catch (Exception ex)
             {
+                if (this.IsDisposed || !this.IsHandleCreated) return;
                 AppendChatMessage("Error", "Failed to generate solution schema:\n" + ex.Message);
-                if (_lblChatStatus != null) _lblChatStatus.Text = "Error generating schema. Check API key or prompt.";
+                if (_lblChatStatus != null && !_lblChatStatus.IsDisposed) _lblChatStatus.Text = "Error generating schema. Check API key or prompt.";
                 MessageBox.Show(this, "Error generating solution schema:\n\n" + ex.Message, "AI Generation Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
             finally
             {
-                if (_generationTimer != null) _generationTimer.Stop();
-                if (_pnlGenerating != null) _pnlGenerating.Visible = false;
-                if (_btnSend != null)
+                try
                 {
-                    _btnSend.Text = "✨ Generate Solution Schema";
-                    _btnSend.BackColor = ColPrimary;
-                    _btnSend.ForeColor = Color.White;
-                    _btnSend.Cursor = Cursors.Hand;
+                    if (_generationTimer != null) _generationTimer.Stop();
+                    if (!this.IsDisposed && !this.Disposing && this.IsHandleCreated)
+                    {
+                        Action resetUi = () =>
+                        {
+                            try
+                            {
+                                if (this.IsDisposed || this.Disposing || !this.IsHandleCreated) return;
+                                if (_pnlGenerating != null && !_pnlGenerating.IsDisposed && !_pnlGenerating.Disposing && _pnlGenerating.IsHandleCreated) _pnlGenerating.Visible = false;
+                                if (_btnSend != null && !_btnSend.IsDisposed && !_btnSend.Disposing && _btnSend.IsHandleCreated)
+                                {
+                                    _btnSend.Text = "✨ Generate Solution Schema";
+                                    _btnSend.BackColor = ColPrimary;
+                                    _btnSend.ForeColor = Color.White;
+                                    _btnSend.Cursor = Cursors.Hand;
+                                }
+                                if (_lblChatStatus != null && !_lblChatStatus.IsDisposed && !_lblChatStatus.Disposing && _lblChatStatus.IsHandleCreated) _lblChatStatus.ForeColor = ColMuted;
+                                this.Cursor = Cursors.Default;
+                            }
+                            catch { }
+                        };
+                        if (this.InvokeRequired) this.BeginInvoke(resetUi);
+                        else resetUi();
+                    }
                 }
-                if (_lblChatStatus != null) _lblChatStatus.ForeColor = ColMuted;
+                catch { }
                 _isGenerating = false;
-                this.Cursor = Cursors.Default;
             }
         }
 
@@ -4212,9 +4333,16 @@ namespace DataverseAI.TextToSolution
             {
                 if (sfd.ShowDialog(this) == DialogResult.OK)
                 {
-                    string json = SchemaJsonParser.Serialize(_currentPlan);
-                    File.WriteAllText(sfd.FileName, json);
-                    MessageBox.Show(this, "Schema exported successfully!", "Export", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    try
+                    {
+                        string json = SchemaJsonParser.Serialize(_currentPlan);
+                        File.WriteAllText(sfd.FileName, json);
+                        MessageBox.Show(this, "Schema exported successfully!", "Export", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    }
+                    catch (Exception ex)
+                    {
+                        MessageBox.Show(this, "Failed to export schema:\n\n" + ex.Message, "Export Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    }
                 }
             }
         }
@@ -4308,13 +4436,19 @@ namespace DataverseAI.TextToSolution
 
                     // 2. Otherwise parse as a standard SolutionPlan Schema JSON
                     var plan = SchemaJsonParser.Parse(json);
+                    if (plan == null || (plan.Solution == null && (plan.Tables == null || plan.Tables.Count == 0)))
+                    {
+                        throw new InvalidOperationException("The selected JSON file does not contain a valid Text-to-Solution schema or version snapshot.");
+                    }
+                    _isLiveSolutionLoaded = false;
                     _currentPlan = plan;
                     RenderSchemaPlan(plan);
                     _tsbDeploy.Enabled = true;
                     _btnDeployFromSchema.Enabled = true;
+                    if (_btnWorkspaceDeploy != null) _btnWorkspaceDeploy.Enabled = true;
                     _tsbExportJson.Enabled = true;
                     SwitchMainView("workspace");
-                    MessageBox.Show("Solution schema imported successfully!", "Import Complete", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    MessageBox.Show(this, "Solution schema imported successfully!", "Import Complete", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 }
                 catch (Exception ex)
                 {
